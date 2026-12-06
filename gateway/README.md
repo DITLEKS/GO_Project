@@ -1,50 +1,46 @@
 # Gateway: HTTP поверх сервиса Ledger
 
-Прежние маршруты и DTO сохранены. Gateway импортирует Ledger через локальный replace и знает только интерфейс `ledger.Service` и фабрику `ledger.NewService`: `database/sql`, pgx и пакеты хранения он не импортирует. Отдельного сетевого Ledger пока нет.
-
-## Инициализация
-
-```go
-svc, closeFn, err := ledger.NewService(ctx) // env → sql.Open → Ping(ctx) → репозитории → сервис
-if err != nil {
-    return err // main логирует ошибку и завершает работу
-}
-defer closeFn()
-srv := &http.Server{Addr: ":8080", Handler: api.NewRouter(svc)}
-```
-
-Обработчики вызывают методы сервиса и переводят его ошибки в HTTP-ответы: `ledger.ValidationError` → 400 с текстом ошибки, `ledger.ErrBudgetExceeded` → 409 `budget exceeded`, остальное → 500 `internal server error`. Валидация и правило бюджета выполняются в сервисе, не в обработчиках.
+Gateway импортирует Ledger через локальный replace и зависит от `ledger.Service` и фабрики `ledger.NewService`. Отдельного сетевого Ledger в теме 11 нет.
 
 ## Запуск
 
-Из корня после установки Goose (см. корневой README):
+Полная инструкция Docker build/run, Compose, Goose и проверки API — в [корневом README](../README.md).
+
+Из корня, после установки Goose:
 
 ```bash
-docker compose up -d --wait
-cp .env.example .env
-set -a; . ./.env; set +a
+docker compose up -d --wait db redis
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
 goose -dir ledger/migrations postgres "$DATABASE_URL" up
-(cd gateway && go run .)
-# Откат последней миграции: goose -dir ledger/migrations postgres "$DATABASE_URL" down
+docker compose build gateway
+docker compose up -d --wait gateway
+python3 scripts/docker-smoke.py
 ```
 
-Без Docker создайте БД `createdb -h localhost -U postgres cashapp`, запустите Redis. DATABASE_URL приоритетна, fallback DB_HOST=localhost DB_PORT=5432 DB_USER=postgres DB_PASS=postgres DB_NAME=cashapp. REDIS_ADDR=localhost:6379, REDIS_DB=0, REDIS_PASSWORD опциональна. `.env` экспортируется вручную. Переменные читает фабрика Ledger. Миграции применяются до запуска (фабрика их не запускает); ошибка подключения останавливает процесс.
+Не запускайте весь стенд до применения миграций на пустой БД. Из контейнера PostgreSQL доступен как `db:5432`, Redis — `redis:6379`; localhost используется только при запуске Go на хосте. `.env` Go автоматически не загружает.
+
+## Сборка
 
 ```bash
-# 201, затем 201 и SQL ID
-curl -i -X POST localhost:8080/api/budgets -H 'Content-Type: application/json' -d '{"category":"еда","limit":5000}'
-curl -i -X POST localhost:8080/api/transactions -H 'Content-Type: application/json' -d '{"amount":-3000,"category":"еда","date":"2026-11-01"}'
-# 409 budget exceeded, вставки нет
-curl -i -X POST localhost:8080/api/transactions -H 'Content-Type: application/json' -d '{"amount":-2500,"category":"еда","date":"2026-11-02"}'
-curl -i localhost:8080/api/transactions
-curl -i localhost:8080/api/budgets
-# cache miss, затем cache hit в логе; TTL 30 секунд
-curl -i 'localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
-curl -i 'localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
+docker build --build-context ledger_src=./ledger -f gateway/Dockerfile -t cashapp-gateway:local ./gateway
 ```
 
-Валидация → 400, лимит → 409, SQL-ошибка → 500, все ответы JSON с application/json; charset=utf-8. Расходы отрицательные, как в предыдущих заданиях. После Ctrl+C и `go run .` повторите GET: записи сохраняются в PostgreSQL. Docker использует постоянный том; down -v удаляет данные.
+Основной build-контекст — `./gateway`, дополнительный — `./ledger`. Сборка двухэтапная, CGO отключён, runner запускает непривилегированного пользователя. Порт HTTP — 8080.
+
+## HTTP
+
+| Метод | Путь |
+|---|---|
+| GET | /ping |
+| POST, GET | /api/budgets |
+| POST, GET | /api/transactions |
+| POST | /api/transactions/bulk?workers=4 |
+| GET | /api/reports/summary?from=2026-12-01&to=2026-12-31 |
+
+`/ping`: 200 и `{"message":"pong"}`. Все ответы JSON. Валидация → 400, бюджет → 409, таймаут → 504, ошибка SQL → 500. Расходы отрицательные, доходы положительные. Bulk не атомарен и может вернуть 200 с частично отклонёнными элементами. Подробнее: [пакетный импорт](../docs/bulk-import.md).
+
+Сервис создаётся через `ledger.NewService(ctx)`; миграции фабрика не выполняет. Обработчики переводят ошибки сервиса в HTTP и не знают деталей SQL. Таймаут API по умолчанию 2s, переменная `GATEWAY_REQUEST_TIMEOUT`; /ping этим таймаутом не ограничен. После перезапуска данные сохраняются в PostgreSQL.
 
 ## Тесты
 
-Задайте отдельную TEST_DATABASE_URL и REDIS_DB=15, примените миграции, затем из gateway: `go vet ./...`, `go test -count=1 -race -cover -coverprofile=cover.out ./...`, `go tool cover -html=cover.out -o cover.html`. Тесты получают сервис через `ledger.NewService`, как `main.go`; тестовая БД очищается через `ledger.Resetter`. Без TEST_DATABASE_URL интеграционные сценарии пропускаются; в CI они включены. Полный порядок запуска — в корневом README.
+Укажите отдельную TEST_DATABASE_URL и REDIS_DB=15, примените миграции, затем из gateway запустите `go vet ./...` и `go test -count=1 -race -cover ./...`. Тесты работают через `ledger.NewService`; тестовая БД очищается через `ledger.Resetter`. Без TEST_DATABASE_URL интеграционные сценарии пропускаются; в CI они включены.

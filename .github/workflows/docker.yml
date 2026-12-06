@@ -1,0 +1,53 @@
+name: docker-smoke
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable
+      SMOKE_CATEGORY: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose and build both images
+        run: |
+          docker compose config --quiet
+          docker compose build gateway
+          docker build -t cashapp-ledger:local ./ledger
+      - name: Start dependencies
+        run: docker compose up -d --wait --wait-timeout 90 db redis
+      - name: Install Goose and apply migrations explicitly
+        run: |
+          go install -tags='no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
+          "$(go env GOPATH)/bin/goose" -dir ledger/migrations postgres "$DATABASE_URL" up
+      - name: Start Gateway and check HTTP from inside and outside
+        run: |
+          docker compose up -d --wait --wait-timeout 90 gateway
+          docker compose exec -T gateway wget -qO- http://localhost:8080/ping
+          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY"
+      - name: Check persistence after restarting PostgreSQL and Gateway
+        run: |
+          docker compose stop gateway
+          docker compose restart db
+          docker compose up -d --wait --wait-timeout 90 gateway
+          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --verify-only
+      - name: Logs
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color
+      - name: Remove disposable CI containers and volumes
+        if: always()
+        run: docker compose down -v --remove-orphans
