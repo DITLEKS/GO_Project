@@ -48,8 +48,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.24'
           cache: false
+      - name: Generate protobuf packages
+        working-directory: .
+        run: make proto
+      - name: Resolve module checksums
+        working-directory: .
+        run: |
+          (cd ledger && go mod tidy)
+          (cd gateway && go mod tidy)
       - name: Install Goose
         run: go install -tags='no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
       - name: Migrations up, down, up (dedicated test database)
