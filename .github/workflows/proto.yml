@@ -1,0 +1,46 @@
+name: proto
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+      - name: Build compiler toolchain
+        run: make proto-tools
+      - name: Generate into isolated directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/generated"
+          docker run --rm --user "$(id -u):$(id -g)" -e OUTPUT_ROOT=/generated -v "$PWD:/workspace:ro" -v "$RUNNER_TEMP/generated:/generated" -w /workspace cashapp-protoc:local
+      - name: Compile each generated package independently
+        run: |
+          set -euo pipefail
+          for module in ledger gateway; do
+            (
+              cd "$RUNNER_TEMP/generated/$module"
+              go mod init "github.com/DITLEKS/GO_Project/$module"
+              go mod edit -go=1.22
+              go mod edit -require=google.golang.org/grpc@v1.70.0
+              go mod edit -require=google.golang.org/protobuf@v1.36.5
+              go mod tidy
+              go test ./...
+            )
+          done
+      - name: Upload generated source for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledger-protobuf-go
+          path: |
+            ${{ runner.temp }}/generated/ledger/ledger/v1/*.go
+            ${{ runner.temp }}/generated/gateway/ledger/v1/*.go

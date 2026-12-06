@@ -1,0 +1,67 @@
+syntax = "proto3";
+package ledger.v1;
+option go_package = "github.com/DITLEKS/GO_Project/ledger/ledger/v1";
+import "google/protobuf/empty.proto";
+
+message Transaction {
+  int64 id = 1;
+  double amount = 2;
+  string category = 3;
+  string description = 4;
+  string date = 5;
+}
+message Budget {
+  string category = 1;
+  double limit = 2;
+  string period = 3;
+}
+message CreateTransactionRequest {
+  double amount = 1;
+  string category = 2;
+  string description = 3;
+  string date = 4;
+}
+message CreateBudgetRequest {
+  string category = 1;
+  double limit = 2;
+  string period = 3;
+}
+message ListTransactionsResponse {
+  repeated Transaction transactions = 1;
+}
+message ListBudgetsResponse {
+  repeated Budget budgets = 1;
+}
+message ReportSummaryRequest {
+  string from = 1;
+  string to = 2;
+}
+message ReportSummaryResponse {
+  map<string, double> totals = 1;
+  string from = 2;
+  string to = 3;
+  double income = 4;
+  double expenses = 5;
+  double balance = 6;
+}
+message ImportTransactionsRequest {
+  repeated CreateTransactionRequest transactions = 1;
+  int32 workers = 2;
+}
+message ImportError {
+  int32 index = 1;
+  string error = 2;
+}
+message ImportTransactionsResponse {
+  int32 accepted = 1;
+  int32 rejected = 2;
+  repeated ImportError errors = 3;
+}
+service LedgerService {
+  rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
+  rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
+  rpc SetBudget(CreateBudgetRequest) returns (Budget);
+  rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
+  rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
+  rpc ImportTransactions(ImportTransactionsRequest) returns (ImportTransactionsResponse);
+}
