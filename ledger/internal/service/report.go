@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -25,20 +23,18 @@ func (s *Ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	key := ""
-	if s.cache != nil {
-		version, err := s.cache.Version(ctx)
-		if err == nil {
-			key = fmt.Sprintf("report:summary:u%d:%s:%s:v%s", domain.UserFromContext(ctx), fromDate, toDate, version)
-			if data, err := s.cache.Get(ctx, key); err == nil {
-				var cached domain.ReportSummary
-				if json.Unmarshal(data, &cached) == nil && cached.From == fromDate && cached.To == toDate && cached.Categories != nil {
-					log.Printf("report cache hit: %s", key)
-					return cached, nil
-				}
-			}
-		} else {
-			log.Printf("report cache unavailable; querying storage: %v", err)
+	// The version is read before the data: if a write happens during the calculation,
+	// the result is stored under the old version and is not used again.
+	var version int64
+	cached := false
+	if s.cache != nil && s.versions != nil {
+		v, err := s.versions.ReportVersion(ctx)
+		if err != nil {
+			return domain.ReportSummary{}, err
+		}
+		version, cached = v, true
+		if r, ok := s.cache.GetReport(ctx, version, fromDate, toDate); ok {
+			return r, nil
 		}
 	}
 	rows, err := s.categoryTotals(ctx, fromDate, toDate)
@@ -68,13 +64,8 @@ func (s *Ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 	result.Income = roundMoney(result.Income)
 	result.Expenses = roundMoney(result.Expenses)
 	result.Balance = roundMoney(result.Income - result.Expenses)
-	log.Printf("report cache miss: %s", key)
-	if s.cache != nil && key != "" {
-		if data, err := json.Marshal(result); err == nil {
-			if err := s.cache.Set(ctx, key, data); err != nil {
-				log.Printf("report cache set failed: %v", err)
-			}
-		}
+	if cached {
+		s.cache.SetReport(ctx, version, result)
 	}
 	return result, nil
 }
@@ -161,15 +152,6 @@ func (s *Ledger) Reset(ctx context.Context) error {
 	if err := s.purger.DeleteAll(ctx); err != nil {
 		return err
 	}
-	s.invalidateReports(ctx)
+	s.invalidateBudgets(ctx)
 	return nil
-}
-
-func (s *Ledger) invalidateReports(ctx context.Context) {
-	if s.cache == nil {
-		return
-	}
-	if err := s.cache.Invalidate(ctx); err != nil {
-		log.Printf("report cache invalidation failed (TTL limits staleness): %v", err)
-	}
 }

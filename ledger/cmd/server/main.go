@@ -3,16 +3,19 @@
 // Environment:
 //
 //	LEDGER_GRPC_PORT  listen port, default 50051 (the server listens on 0.0.0.0)
+//	LEDGER_METRICS_PORT  HTTP port of GET /metrics (cache counters), default 9091
 //	SHUTDOWN_TIMEOUT  time given to in-flight RPCs on SIGTERM/SIGINT, default 10s
 //	DATABASE_URL      PostgreSQL DSN (or DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME)
-//	REDIS_ADDR, REDIS_DB, REDIS_PASSWORD  report cache (fail-open after startup)
+//	REDIS_ADDR, REDIS_DB, REDIS_PASSWORD  cache of reports and budgets (fail-open)
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -32,6 +35,7 @@ import (
 
 const (
 	defaultPort            = "50051"
+	defaultMetricsPort     = "9091"
 	defaultShutdownTimeout = 10 * time.Second
 	readinessInterval      = 2 * time.Second
 	readinessTimeout       = time.Second
@@ -59,6 +63,28 @@ func shutdownTimeout() time.Duration {
 		return defaultShutdownTimeout
 	}
 	return d
+}
+
+// serveMetrics exposes GET /metrics with the cache counters on LEDGER_METRICS_PORT.
+func serveMetrics(metrics http.Handler) (stop func(), err error) {
+	port := os.Getenv("LEDGER_METRICS_PORT")
+	if port == "" {
+		port = defaultMetricsPort
+	}
+	lis, err := net.Listen("tcp", net.JoinHostPort("0.0.0.0", port))
+	if err != nil {
+		return nil, fmt.Errorf("listen for metrics on port %q: %w", port, err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.Serve(lis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("Ledger: metrics server: %v", err)
+		}
+	}()
+	log.Printf("Ledger metrics on :%s/metrics", port)
+	return func() { _ = srv.Close() }, nil
 }
 
 // logUnary logs every RPC with its status code: this is how you see in the
@@ -108,7 +134,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	svc, ping, closeFn, err := app.NewWithReadiness(ctx)
+	svc, ping, metrics, closeFn, err := app.NewServer(ctx)
 	if err != nil {
 		return err
 	}
@@ -117,6 +143,12 @@ func run() error {
 			log.Printf("Ledger: closing resources: %v", err)
 		}
 	}()
+
+	stopMetrics, err := serveMetrics(metrics)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
 
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {

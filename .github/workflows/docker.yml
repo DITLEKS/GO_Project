@@ -36,6 +36,8 @@ jobs:
           python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --email "$SMOKE_EMAIL"
       - name: Run the demo scenario
         run: ./scripts/demo.sh
+      - name: Check the cache counters
+        run: curl -fsS http://localhost:9091/metrics | tee /dev/stderr | grep -q '"budget_invalidation_errors":0'
       - name: Run the Google Sheets script (Code.gs) against the stack
         run: BASE_URL=http://localhost:8080 node google-sheets/test/code.test.js
       - name: Check persistence after restarting PostgreSQL and all services

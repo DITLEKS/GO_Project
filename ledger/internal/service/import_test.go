@@ -77,7 +77,7 @@ func (l *mutexLocker) WithCategoryLock(ctx context.Context, _ string, fn func(ct
 
 func newImportLedger() (*Ledger, *syncExpenses) {
 	expenses := &syncExpenses{}
-	return New(&fakeBudgets{items: map[string]domain.Budget{}}, expenses, &mutexLocker{}, nil, nil), expenses
+	return New(&fakeBudgets{items: map[string]domain.Budget{}}, expenses, &mutexLocker{}, nil, nil, nil), expenses
 }
 
 func TestImportTransactions(t *testing.T) {

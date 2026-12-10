@@ -4,7 +4,7 @@
 
 ```
 Google Таблица + Apps Script ──HTTPS, JWT──▶ Gateway :8080 ──gRPC──▶ Ledger :50051 ──▶ PostgreSQL
-                                                  │                          └────────▶ Redis (кеш отчётов)
+                                                  │                          └────────▶ Redis (кеш)
                                                   └──gRPC──▶ Auth :50052 ──▶ PostgreSQL (пользователи)
 ```
 
@@ -44,7 +44,7 @@ curl http://localhost:8080/ready   # {"status":"ready"}
 
 Swagger UI открывается на http://localhost:8080/docs. Остановить стенд: `make compose-down`. Данные останутся в томе `postgres-data`.
 
-Сервисы стартуют по цепочке: `db`, затем `migrate` (применяет миграции и завершается), затем `ledger` и `auth`, затем `gateway`. Порты db и redis открыты только на 127.0.0.1, gRPC-порты наружу не выходят.
+Сервисы стартуют по цепочке: `db`, затем `migrate` (применяет миграции и завершается), затем `ledger` и `auth`, затем `gateway`. Порты db, redis и счётчиков (9091) открыты только на 127.0.0.1, gRPC-порты наружу не выходят.
 
 ### Публичный адрес
 
@@ -155,11 +155,23 @@ curl -s -X POST $BASE/api/transactions/import -H "Authorization: Bearer $TOKEN" 
 
 ```bash
 docker compose logs ledger | grep 'report cache'
-# report cache miss: report:summary:u1:2026-12-01:2026-12-28:v6
-# report cache hit:  report:summary:u1:2026-12-01:2026-12-28:v6
+# report cache miss: report:summary:v2:u1:v6:2026-12-01:2026-12-28
+# report cache hit:  report:summary:v2:u1:v6:2026-12-01:2026-12-28
 ```
 
-Отчёт хранится в Redis 30 секунд. Ключ включает пользователя, период и версию. Любая запись (транзакция, бюджет, импорт) увеличивает версию, поэтому после неё отчёт считается заново. Если Redis недоступен, Ledger считает отчёт по данным PostgreSQL.
+Redis хранит две вещи, обе по 30 секунд:
+
+- отчёт. Ключ включает пользователя, период и версию данных. Версия лежит в PostgreSQL (`report_versions`), и триггеры меняют её в той же транзакции, что и данные. Старый отчёт не вернётся, даже если в момент записи Redis не отвечал;
+- список бюджетов. После сохранения бюджета Ledger меняет поколение списка, и следующий запрос идёт в базу.
+
+Без Redis всё работает: Ledger читает PostgreSQL, на каждый вызов кеша ждёт не больше 200 мс. Правило бюджета всегда проверяется по базе.
+
+Попадания, промахи и ошибки кеша Ledger считает с момента запуска:
+
+```bash
+curl http://localhost:9091/metrics
+# {"report":{"hit":1,"miss":2,"error":0,"write_errors":0},"budget":{...},"budget_invalidation_errors":0}
+```
 
 ## Переменные окружения
 
@@ -172,7 +184,8 @@ Makefile и Compose читают `.env`, шаблон лежит в [.env.exampl
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `postgres`, `cashapp` | Compose | доступ к базе. На сервере смените пароль |
 | `POSTGRES_PORT` | `5432` | Compose | порт базы на хосте (только 127.0.0.1) |
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable` | Makefile, запуск на хосте | строка подключения для миграций, `go run` и тестов. Контейнеры собирают её сами из `POSTGRES_*` |
-| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | `localhost:6379`, `0`, пусто | Ledger на хосте | кеш отчётов. В Compose адрес всегда `redis:6379` |
+| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | `localhost:6379`, `0`, пусто | Ledger на хосте | кеш отчётов и бюджетов. В Compose адрес всегда `redis:6379` |
+| `LEDGER_METRICS_PORT`, `LEDGER_METRICS_HOST_PORT` | `9091` | Ledger, Compose | порт `GET /metrics` на хосте при `go run` и в Compose |
 | `LEDGER_GRPC_PORT`, `LEDGER_ADDR` | `50051`, `ledger:50051` | Ledger, Gateway | порт gRPC-сервера и адрес для клиента |
 | `AUTH_GRPC_PORT`, `AUTH_ADDR` | `50052`, `auth:50052` | Auth, Gateway | то же для Auth |
 | `GATEWAY_PORT` | `8080` | Compose | порт Gateway на хосте |

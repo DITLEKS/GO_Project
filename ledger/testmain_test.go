@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/DITLEKS/GO_Project/ledger/internal/app"
 	"github.com/DITLEKS/GO_Project/ledger/internal/cache"
+	"github.com/DITLEKS/GO_Project/ledger/internal/repository/pg"
 	"github.com/DITLEKS/GO_Project/ledger/internal/service"
 )
 
@@ -66,6 +68,21 @@ func Close() error {
 func bg() context.Context { return context.Background() }
 
 func cacheConn() *cache.Client { return testCache }
+
+// reportVersion reads the version of user 0, the user of these tests.
+func reportVersion(t *testing.T) int64 {
+	t.Helper()
+	db, err := sql.Open("pgx", os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v, err := pg.NewStore(db).ReportVersion(bg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
 
 func Reset() error { return testSvc.Reset(bg()) }
 

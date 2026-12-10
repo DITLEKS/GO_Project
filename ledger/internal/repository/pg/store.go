@@ -35,6 +35,7 @@ type Store struct {
 var (
 	_ domain.CategoryLocker = (*Store)(nil)
 	_ domain.Purger         = (*Store)(nil)
+	_ domain.ReportVersions = (*Store)(nil)
 )
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
@@ -66,4 +67,15 @@ func (s *Store) DeleteAll(ctx context.Context) error {
 		return fmt.Errorf("truncate ledger tables: %w", err)
 	}
 	return nil
+}
+
+// ReportVersion is maintained by the triggers of migration 00004; 0 means no data yet.
+func (s *Store) ReportVersion(ctx context.Context) (int64, error) {
+	var version int64
+	err := conn(ctx, s.db).QueryRowContext(ctx,
+		"SELECT COALESCE((SELECT version FROM report_versions WHERE user_id=$1), 0)", domain.UserFromContext(ctx)).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("read report version: %w", err)
+	}
+	return version, nil
 }

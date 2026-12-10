@@ -59,7 +59,11 @@ services:
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       LEDGER_GRPC_PORT: ${LEDGER_GRPC_PORT:-50051}
+      LEDGER_METRICS_PORT: "9091"
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    # Cache counters (GET /metrics), reachable from this machine only.
+    ports:
+      - "127.0.0.1:${LEDGER_METRICS_HOST_PORT:-9091}:9091"
     # The gRPC port is not published: Gateway reaches Ledger inside the Compose network.
     expose:
       - "${LEDGER_GRPC_PORT:-50051}"

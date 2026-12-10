@@ -39,10 +39,28 @@ type Purger interface {
 	DeleteAll(ctx context.Context) error
 }
 
+// ReportVersions returns the version of the user's report data. It changes with
+// every committed write of transactions or budgets.
+type ReportVersions interface {
+	ReportVersion(ctx context.Context) (int64, error)
+}
+
 // ReportCache is the optional, fail-open cache of report summaries.
 type ReportCache interface {
-	Version(ctx context.Context) (string, error)
-	Get(ctx context.Context, key string) ([]byte, error)
-	Set(ctx context.Context, key string, data []byte) error
-	Invalidate(ctx context.Context) error
+	GetReport(ctx context.Context, version int64, from, to string) (ReportSummary, bool)
+	SetReport(ctx context.Context, version int64, r ReportSummary)
+}
+
+// BudgetCache is the optional, fail-open cache of the user's budget list.
+type BudgetCache interface {
+	// GetBudgets returns the generation that SetBudgets needs after a miss.
+	GetBudgets(ctx context.Context) (list []Budget, generation string, ok bool)
+	SetBudgets(ctx context.Context, generation string, list []Budget)
+	InvalidateBudgets(ctx context.Context)
+}
+
+// Cache is everything Ledger keeps in Redis.
+type Cache interface {
+	ReportCache
+	BudgetCache
 }

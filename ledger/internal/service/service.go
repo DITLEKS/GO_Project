@@ -38,14 +38,16 @@ type Ledger struct {
 	expenses domain.ExpenseRepository
 	locker   domain.CategoryLocker
 	purger   domain.Purger
-	cache    domain.ReportCache
+	versions domain.ReportVersions
+	cache    domain.Cache
 }
 
 var _ Service = (*Ledger)(nil)
 
-// New wires the service; cache may be nil (reports are then always computed).
-func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, locker domain.CategoryLocker, purger domain.Purger, cache domain.ReportCache) *Ledger {
-	return &Ledger{budgets: budgets, expenses: expenses, locker: locker, purger: purger, cache: cache}
+// New wires the service. cache may be nil: then everything is read from the repositories.
+// Reports are cached only when both versions and cache are set.
+func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, locker domain.CategoryLocker, purger domain.Purger, versions domain.ReportVersions, cache domain.Cache) *Ledger {
+	return &Ledger{budgets: budgets, expenses: expenses, locker: locker, purger: purger, versions: versions, cache: cache}
 }
 
 func (s *Ledger) SetBudget(ctx context.Context, b domain.Budget) (domain.Budget, error) {
@@ -61,8 +63,7 @@ func (s *Ledger) SetBudget(ctx context.Context, b domain.Budget) (domain.Budget,
 	if err != nil {
 		return domain.Budget{}, err
 	}
-	// Reports contain the budget limits, so a cached report is stale now.
-	s.invalidateReports(ctx)
+	s.invalidateBudgets(ctx)
 	return b, nil
 }
 
@@ -75,7 +76,26 @@ func (s *Ledger) GetBudget(ctx context.Context, category string) (domain.Budget,
 func (s *Ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	return s.budgets.List(ctx)
+	if s.cache == nil {
+		return s.budgets.List(ctx)
+	}
+	list, generation, ok := s.cache.GetBudgets(ctx)
+	if ok {
+		return list, nil
+	}
+	list, err := s.budgets.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.cache.SetBudgets(ctx, generation, list)
+	return list, nil
+}
+
+// invalidateBudgets runs after the commit, even if the client has already gone away.
+func (s *Ledger) invalidateBudgets(ctx context.Context) {
+	if s.cache != nil {
+		s.cache.InvalidateBudgets(context.WithoutCancel(ctx))
+	}
 }
 
 func (s *Ledger) SpentByCategory(ctx context.Context, category string) (float64, error) {
@@ -125,7 +145,6 @@ func (s *Ledger) AddTransaction(ctx context.Context, t domain.Transaction) (doma
 	if err != nil {
 		return domain.Transaction{}, err
 	}
-	s.invalidateReports(ctx)
 	return created, nil
 }
 

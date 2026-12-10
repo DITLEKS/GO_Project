@@ -30,12 +30,12 @@ docker compose logs ledger | grep 'report cache'
 
 ## Лог кеша Ledger
 
-Число в конце ключа (версия) растёт после каждой записи. Поэтому после импорта отчёт считается заново, а не берётся из кеша:
+Число после пользователя (`v6`, `v10`) — версия данных. Она растёт после каждой записи. Поэтому после импорта отчёт считается заново, а не берётся из кеша:
 
 ```text
-report cache miss: report:summary:u1:2026-12-01:2026-12-28:v6
-report cache hit: report:summary:u1:2026-12-01:2026-12-28:v6
-report cache miss: report:summary:u1:2026-12-01:2026-12-31:v10
+report cache miss: report:summary:v2:u1:v6:2026-12-01:2026-12-28
+report cache hit: report:summary:v2:u1:v6:2026-12-01:2026-12-28
+report cache miss: report:summary:v2:u1:v10:2026-12-01:2026-12-31
 ```
 
 ## Вывод скрипта

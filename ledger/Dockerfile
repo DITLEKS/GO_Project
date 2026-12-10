@@ -11,5 +11,5 @@ RUN apk add --no-cache ca-certificates     && addgroup -S -g 10001 app     && ad
 WORKDIR /app
 COPY --from=builder /out/ledger /app/ledger
 USER app:app
-EXPOSE 50051
+EXPOSE 50051 9091
 ENTRYPOINT ["/app/ledger"]

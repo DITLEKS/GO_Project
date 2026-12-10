@@ -103,19 +103,12 @@ func TestReportSummaryCache(t *testing.T) {
 	if first.Income != 1000 || first.Expenses != 25.50 || first.Balance != 974.50 || len(first.Categories) != 2 {
 		t.Fatalf("incorrect aggregation: %+v", first)
 	}
+	// Mark the cached report: the next request must use the cache, not recompute.
 	c := cacheConn()
-	version, err := c.Version(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := "report:summary:u0:2026-10-01:2026-10-31:v" + version
-	if _, err := c.Get(ctx, key); err != nil {
-		t.Fatalf("cache entry missing: %v", err)
-	}
-	// Mark the cached JSON: the next request must use the cache, not recompute.
-	if err := c.Set(ctx, key, []byte(`{"from":"2026-10-01","to":"2026-10-31","income":42,"expenses":0,"balance":42,"categories":[]}`)); err != nil {
-		t.Fatal(err)
-	}
+	version := reportVersion(t)
+	marked := first
+	marked.Income = 42
+	c.SetReport(ctx, version, marked)
 	second, err := GetReportSummary(ctx, from, to)
 	if err != nil || second.Income != 42 {
 		t.Fatalf("cache was not read: %+v %v", second, err)
@@ -127,18 +120,8 @@ func TestReportSummaryCache(t *testing.T) {
 	if err != nil || third.Expenses != 26 || third.Income != 1000 {
 		t.Fatalf("stale cache after write: %+v %v", third, err)
 	}
-	version, err = c.Version(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key = "report:summary:u0:2026-10-01:2026-10-31:v" + version
-	// Invalid cached JSON is a miss, never a report error.
-	if err := c.Set(ctx, key, []byte("broken JSON")); err != nil {
-		t.Fatal(err)
-	}
-	fresh, err := GetReportSummary(ctx, from, to)
-	if err != nil || fresh.Expenses != 26 {
-		t.Fatal(fresh, err)
+	if next := reportVersion(t); next != version+1 {
+		t.Fatalf("version %d after one insert, was %d", next, version)
 	}
 	emptyFrom, _ := time.Parse("2006-01-02", "2020-01-01")
 	empty, err := GetReportSummary(ctx, emptyFrom, emptyFrom)
@@ -149,6 +132,31 @@ func TestReportSummaryCache(t *testing.T) {
 		t.Fatal("reversed interval accepted")
 	}
 }
+
+// A budget write must change both the cached budget list and the report.
+func TestBudgetCacheAfterWrite(t *testing.T) {
+	resetChecked(t)
+	t.Cleanup(func() { resetChecked(t) })
+	for _, limit := range []float64{100, 250} {
+		before := reportVersion(t)
+		if err := SetBudget(Budget{Category: "cached", Limit: limit}); err != nil {
+			t.Fatal(err)
+		}
+		if reportVersion(t) <= before {
+			t.Fatal("budget write did not change the report version")
+		}
+		for range 2 { // from PostgreSQL, then from Redis
+			list := listBudgets(t)
+			if len(list) != 1 || list[0].Limit != limit {
+				t.Fatalf("limit %v: %+v", limit, list)
+			}
+		}
+		if list, _, ok := cacheConn().GetBudgets(bg()); !ok || list[0].Limit != limit {
+			t.Fatalf("budget list is not cached: %+v %v", list, ok)
+		}
+	}
+}
+
 func TestListTransactionsDateOrder(t *testing.T) {
 	resetChecked(t)
 	t.Cleanup(func() { resetChecked(t) })

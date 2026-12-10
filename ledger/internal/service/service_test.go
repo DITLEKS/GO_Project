@@ -104,7 +104,7 @@ func (fakeLocker) WithCategoryLock(ctx context.Context, _ string, fn func(ctx co
 
 func newTestLedger() (*Ledger, *fakeExpenses) {
 	expenses := &fakeExpenses{}
-	return New(&fakeBudgets{items: map[string]domain.Budget{}}, expenses, fakeLocker{}, nil, nil), expenses
+	return New(&fakeBudgets{items: map[string]domain.Budget{}}, expenses, fakeLocker{}, nil, nil, nil), expenses
 }
 
 func day(t *testing.T, value string) time.Time {

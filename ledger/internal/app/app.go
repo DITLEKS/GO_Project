@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"time"
@@ -59,24 +60,24 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 
 // Build is New that returns the concrete type; Ledger's own tests need its extra methods.
 func Build(ctx context.Context) (*service.Ledger, func() error, error) {
-	svc, _, closeFn, err := build(ctx)
+	svc, _, _, closeFn, err := build(ctx)
 	return svc, closeFn, err
 }
 
-// NewWithReadiness is New plus a readiness probe: ping reports whether the
-// database is reachable right now. The gRPC server uses it for the health service.
-func NewWithReadiness(ctx context.Context) (svc service.Service, ping func(context.Context) error, closeFn func() error, err error) {
-	l, ping, closeFn, err := build(ctx)
+// NewServer is New plus what the gRPC server needs: ping reports whether the database
+// is reachable right now, metrics serves the cache counters.
+func NewServer(ctx context.Context) (svc service.Service, ping func(context.Context) error, metrics http.Handler, closeFn func() error, err error) {
+	l, ping, metrics, closeFn, err := build(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return l, ping, closeFn, nil
+	return l, ping, metrics, closeFn, nil
 }
 
-func build(ctx context.Context) (*service.Ledger, func(context.Context) error, func() error, error) {
+func build(ctx context.Context) (*service.Ledger, func(context.Context) error, http.Handler, func() error, error) {
 	db, err := sql.Open("pgx", DatabaseDSN())
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
 	}
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
@@ -86,26 +87,25 @@ func build(ctx context.Context) (*service.Ledger, func(context.Context) error, f
 	defer cancel()
 	if err := db.PingContext(startCtx); err != nil {
 		_ = db.Close()
-		return nil, nil, nil, fmt.Errorf("connect PostgreSQL (check DATABASE_URL/DB_*): %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("connect PostgreSQL (check DATABASE_URL/DB_*): %w", err)
 	}
 	// Read-only schema check, not a migration.
-	if _, err := db.ExecContext(startCtx, "SELECT category, limit_amount, period FROM budgets LIMIT 0; SELECT id, amount, date FROM expenses LIMIT 0"); err != nil {
+	if _, err := db.ExecContext(startCtx, "SELECT category, limit_amount, period FROM budgets LIMIT 0; SELECT id, amount, date FROM expenses LIMIT 0; SELECT version FROM report_versions LIMIT 0"); err != nil {
 		_ = db.Close()
-		return nil, nil, nil, fmt.Errorf("check PostgreSQL schema; run goose up: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("check PostgreSQL schema; run goose up: %w", err)
 	}
-	reportCache, err := cache.Open(startCtx)
+	redisCache, err := cache.Open(startCtx)
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	log.Print("Ledger: connected to PostgreSQL (pool open=10 idle=5)")
-	log.Print("Ledger: connected to Redis (report TTL=30s)")
 
 	store := pg.NewStore(db)
-	svc := service.New(pg.NewBudgetRepository(db), pg.NewExpenseRepository(db), store, store, reportCache)
+	svc := service.New(pg.NewBudgetRepository(db), pg.NewExpenseRepository(db), store, store, store, redisCache)
 	// closeFn runs only after active requests stop. It does not delete data.
 	closeFn := func() error {
-		return errors.Join(reportCache.Close(), db.Close())
+		return errors.Join(redisCache.Close(), db.Close())
 	}
-	return svc, db.PingContext, closeFn, nil
+	return svc, db.PingContext, redisCache.Metrics(), closeFn, nil
 }

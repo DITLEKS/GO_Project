@@ -16,7 +16,7 @@ Sheets, curl ──HTTP + JWT──▶ gateway ──gRPC (x-user-id)──▶ l
 
 ## Отчёты и CSV
 
-`ReportSummary` берёт суммы по категориям за период и бюджеты пользователя. Для категорий с лимитом он добавляет `expenses`, `budget_limit` и `budget_used_percent` (расходы периода, делённые на лимит, умноженные на 100). Результат лежит в Redis 30 секунд под ключом `report:summary:u<user>:<from>:<to>:v<версия>`. Версия своя у каждого пользователя и растёт при любой записи.
+`ReportSummary` берёт суммы по категориям за период и бюджеты пользователя. Для категорий с лимитом он добавляет `expenses`, `budget_limit` и `budget_used_percent` (расходы периода, делённые на лимит, умноженные на 100). Результат лежит в Redis 30 секунд под ключом `report:summary:v2:u<user>:v<версия>:<from>:<to>`. Версия своя у каждого пользователя, хранится в PostgreSQL и растёт триггерами при любой записи. Список бюджетов кешируется отдельно, его поколение меняется после сохранения бюджета.
 
 `ExportCSV` отдаёт `date,amount,category,description`, значения вроде `=...` получают апостроф в начале. `ImportCSV` разбирает файл (BOM, разделители `,` и `;`, русские и английские заголовки, два формата даты), проверяет строки по одной и передаёт верные тому же пулу воркеров, что и `bulk`. Ошибки возвращаются с номерами строк файла. Размер файла и число строк ограничены.
 
@@ -39,12 +39,12 @@ ledger/
   service.go, budget.go ...  публичный фасад: псевдонимы типов, интерфейс Service, фабрика NewService
   internal/domain/           сущности (Transaction, Budget, отчёт), Validate, контракты хранения
   internal/repository/pg/    реализация контрактов на PostgreSQL (весь SQL здесь)
-  internal/service/          бизнес-логика: валидация, правило бюджета, отчёт и его кеш
+  internal/service/          бизнес-логика: валидация, правило бюджета, отчёт, использование кеша
   internal/app/              сборка: env → sql.Open → Ping → репозитории → сервис
   internal/grpcserver/       gRPC-сервер: сообщения ↔ домен, ошибки домена → коды gRPC
   ledger/v1/                 сгенерированный сервер и сообщения (make proto)
   cmd/server/                запуск gRPC-сервера, health, graceful shutdown
-  internal/cache/            клиент Redis для кеша отчётов
+  internal/cache/            кеш отчётов и бюджетов в Redis, счётчики
   migrations/                миграции Goose (фабрика их не запускает)
 ```
 
@@ -67,13 +67,13 @@ ledger/
 - `BudgetRepository`: `Upsert`, `GetByCategory`, `List`.
 - `ExpenseRepository`: `Add`, `List`, `SumByCategory`, `TotalsByCategory` (для отчёта).
 - `CategoryLocker`: `WithCategoryLock` — выполняет функцию атомарно под блокировкой категории. В PostgreSQL это одна SQL-транзакция с advisory lock; транзакция передаётся репозиториям через `context`.
-- `ReportCache`: кеш отчётов (Redis), `Purger`: очистка данных для тестов.
+- `ReportCache`, `BudgetCache`: кеш в Redis, `ReportVersions`: версия данных отчёта из PostgreSQL, `Purger`: очистка данных для тестов.
 
 ## Сервис
 
 `service.Service` — интерфейс для gRPC-слоя: `SetBudget`, `ListBudgets`, `AddTransaction`, `ListTransactions`, `ImportTransactions`, `ReportSummary`, `ExportCSV`, `ImportCSV`. Пользователь берётся из контекста (`domain.UserFromContext`).
 
-`AddTransaction`: валидация сущности → нормализация (trim категории, округление до копейки, дата по умолчанию) → под блокировкой категории: для расхода с бюджетом проверка «потрачено + новая сумма ≤ лимит» (в целых копейках) → вставка → инвалидация кеша отчётов. Ошибки валидации сервис возвращает как `ValidationError`, превышение — как `ErrBudgetExceeded`.
+`AddTransaction`: валидация сущности → нормализация (trim категории, округление до копейки, дата по умолчанию) → под блокировкой категории: для расхода с бюджетом проверка «потрачено + новая сумма ≤ лимит» (в целых копейках) → вставка (триггер меняет версию отчётов). Ошибки валидации сервис возвращает как `ValidationError`, превышение — как `ErrBudgetExceeded`.
 
 ## Gateway как gRPC-клиент
 
