@@ -1,4 +1,6 @@
-# Аналитика личных трат
+# Система аналитики личных трат
+
+Автор: Александра Харитонова
 
 Учебный проект на Go. Вы вносите траты в Google Таблицу, сервис сохраняет их в PostgreSQL, проверяет лимиты по категориям и возвращает отчёт обратно в таблицу.
 
@@ -151,18 +153,40 @@ curl -s -X POST $BASE/api/transactions/import -H "Authorization: Bearer $TOKEN" 
 7. запрашивает итоговый отчёт;
 8. проверяет, что второй пользователь не видит чужих данных.
 
-Полный вывод записан в [docs/DEMO.md](docs/DEMO.md). Кеш виден в логе Ledger:
+Полный вывод записан в [docs/DEMO.md](docs/DEMO.md).
+
+## Redis
+
+Ledger кеширует в Redis результаты отчёта и списки бюджетов с TTL 30 секунд. Клиент `go-redis`, код в [ledger/internal/cache](ledger/internal/cache/cache.go). Gateway про кеш не знает.
+
+Compose поднимает Redis сам. Без Compose его можно запустить так:
 
 ```bash
-docker compose logs ledger | grep 'report cache'
-# report cache miss: report:summary:v2:u1:v6:2026-12-01:2026-12-28
-# report cache hit:  report:summary:v2:u1:v6:2026-12-01:2026-12-28
+docker run -p 6379:6379 --name cashcraft-redis -d redis:7-alpine
 ```
 
-Redis хранит две вещи, обе по 30 секунд:
+Подключение задают `REDIS_ADDR` (по умолчанию `localhost:6379`), `REDIS_DB` (`0`) и `REDIS_PASSWORD` (пусто).
 
-- отчёт. Ключ включает пользователя, период и версию данных. Версия лежит в PostgreSQL (`report_versions`), и триггеры меняют её в той же транзакции, что и данные. Старый отчёт не вернётся, даже если в момент записи Redis не отвечал;
-- список бюджетов. После сохранения бюджета Ledger меняет поколение списка, и следующий запрос идёт в базу.
+| Что кешируется | Ключ |
+|---|---|
+| отчёт `GetReportSummary` | `report:summary:v2:u<user>:v<версия>:<from>:<to>` |
+| список `ListBudgets` | `budgets:u<user>:g<поколение>` |
+
+В ключах есть id пользователя: с общим ключом один пользователь увидел бы чужие данные.
+
+- Отчёт. Версия данных лежит в PostgreSQL (`report_versions`), и триггеры меняют её в той же транзакции, что и данные. Старый отчёт не вернётся, даже если в момент записи Redis не отвечал.
+- Список бюджетов. После `SetBudget` Ledger увеличивает поколение списка (`budgets:u<user>:generation`), и следующий запрос идёт в базу.
+
+Чтобы увидеть miss и hit, дважды запросите один и тот же отчёт или список бюджетов и посмотрите лог:
+
+```bash
+docker compose logs ledger | grep -E 'connected to Redis|cache (hit|miss)'
+# Ledger: connected to Redis (cache TTL 30s)
+# report cache miss: report:summary:v2:u1:v2:2026-12-01:2026-12-31
+# report cache hit: report:summary:v2:u1:v2:2026-12-01:2026-12-31
+# budget cache miss: budgets:u1:g1
+# budget cache hit: budgets:u1:g1
+```
 
 Без Redis всё работает: Ledger читает PostgreSQL, на каждый вызов кеша ждёт не больше 200 мс. Правило бюджета всегда проверяется по базе.
 
