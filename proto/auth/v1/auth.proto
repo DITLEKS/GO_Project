@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package auth.v1;
+
+// Generated into auth/auth/v1 and gateway/auth/v1 (see `make proto`).
+option go_package = "auth/v1;authv1";
+
+message Credentials {
+  string email = 1;
+  string password = 2;
+}
+
+// access_token is a signed JWT (HS256); expires_at is a unix timestamp in seconds.
+message AuthResponse {
+  int64 user_id = 1;
+  string email = 2;
+  string access_token = 3;
+  int64 expires_at = 4;
+}
+
+// Register -> AlreadyExists / InvalidArgument; Login -> Unauthenticated / InvalidArgument.
+service AuthService {
+  rpc Register(Credentials) returns (AuthResponse);
+  rpc Login(Credentials) returns (AuthResponse);
+}

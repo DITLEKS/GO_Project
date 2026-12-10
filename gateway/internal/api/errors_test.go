@@ -29,7 +29,7 @@ func TestGRPCCodesMapToHTTPStatuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeLedger()
 			f.failWith = tc.err
-			h := NewRouter(f)
+			h := newTestRouter(f)
 			for _, req := range []struct{ method, path, body string }{
 				{"GET", "/api/transactions", ""},
 				{"GET", "/api/budgets", ""},
@@ -45,7 +45,7 @@ func TestGRPCCodesMapToHTTPStatuses(t *testing.T) {
 
 func TestReportInvalidArgumentIsFixedMessage(t *testing.T) {
 	f := newFakeLedger()
-	h := NewRouter(f)
+	h := newTestRouter(f)
 	// from > to is rejected by Ledger with InvalidArgument; the HTTP message stays the documented one.
 	requireError(t, doRequest(h, "GET", "/api/reports/summary?from=2026-12-01&to=2026-11-01", ""), http.StatusBadRequest, reportRangeMessage)
 	f.failWith = status.Error(codes.Internal, "x")

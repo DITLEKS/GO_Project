@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -38,6 +39,20 @@ type stubService struct {
 		txs      []domain.Transaction
 	}
 	importRes domain.ImportResult
+	csvOut    []byte
+	csvIn     []byte
+	csvFrom   string
+	csvTo     string
+	user      int64
+}
+
+func (s *stubService) ExportCSV(ctx context.Context, from, to string) ([]byte, error) {
+	s.csvFrom, s.csvTo, s.user = from, to, domain.UserFromContext(ctx)
+	return s.csvOut, s.err
+}
+func (s *stubService) ImportCSV(ctx context.Context, data []byte, workers int) (domain.ImportResult, error) {
+	s.csvIn, s.last.workers, s.user = data, workers, domain.UserFromContext(ctx)
+	return s.importRes, s.err
 }
 
 func (s *stubService) SetBudget(_ context.Context, b domain.Budget) (domain.Budget, error) {
@@ -64,15 +79,28 @@ func (s *stubService) ImportTransactions(_ context.Context, txs []domain.Transac
 }
 
 // start runs a real gRPC server over an in-memory connection and returns a client.
+// Every call carries user id 7, as Gateway would add it after validating the JWT.
 func start(t *testing.T, svc *stubService) ledgerv1.LedgerServiceClient {
 	t.Helper()
+	return dial(t, svc, "7")
+}
+
+// dial connects with the given x-user-id value; an empty value sends no metadata at all.
+func dial(t *testing.T, svc *stubService, userID string) ledgerv1.LedgerServiceClient {
+	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.UnaryInterceptor(UserInterceptor))
 	ledgerv1.RegisterLedgerServiceServer(srv, New(svc))
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			if userID != "" {
+				ctx = metadata.AppendToOutgoingContext(ctx, UserMetadataKey, userID)
+			}
+			return invoker(ctx, method, req, reply, cc, opts...)
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +227,75 @@ func TestImportTransactions(t *testing.T) {
 	}
 	if svc.last.workers != 3 || len(svc.last.txs) != 2 || svc.last.txs[1].Date != "2026-11-02" {
 		t.Fatalf("service got workers=%d txs=%+v", svc.last.workers, svc.last.txs)
+	}
+}
+
+func TestUserInterceptorRejectsMissingOrInvalidUser(t *testing.T) {
+	for _, tc := range []struct{ name, user string }{{"missing", ""}, {"not_a_number", "abc"}, {"zero", "0"}, {"negative", "-5"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubService{}
+			client := dial(t, svc, tc.user)
+			_, err := client.AddTransaction(context.Background(), &ledgerv1.CreateTransactionRequest{Amount: -1, Category: "еда"})
+			if status.Code(err) != codes.Unauthenticated {
+				t.Fatalf("code %s, want Unauthenticated", status.Code(err))
+			}
+			if svc.tx != (domain.Transaction{}) {
+				t.Fatal("service must not be called without a user")
+			}
+		})
+	}
+}
+
+func TestUserIDReachesService(t *testing.T) {
+	svc := &stubService{csvOut: []byte("date,amount,category,description\n")}
+	client := start(t, svc)
+	if _, err := client.ExportTransactionsCSV(context.Background(), &ledgerv1.ExportTransactionsCSVRequest{From: "2026-01-01", To: "2026-01-31"}); err != nil {
+		t.Fatal(err)
+	}
+	if svc.user != 7 || svc.csvFrom != "2026-01-01" || svc.csvTo != "2026-01-31" {
+		t.Fatalf("service got user=%d from=%q to=%q", svc.user, svc.csvFrom, svc.csvTo)
+	}
+}
+
+func TestCSVRPCs(t *testing.T) {
+	svc := &stubService{
+		csvOut:    []byte("date,amount,category,description\n2026-01-01,-5.00,еда,\n"),
+		importRes: domain.ImportResult{Accepted: 1, Rejected: 1, Errors: []domain.ImportError{{Index: 3, Error: "invalid amount \"x\""}}},
+	}
+	client := start(t, svc)
+	exp, err := client.ExportTransactionsCSV(context.Background(), &ledgerv1.ExportTransactionsCSVRequest{})
+	if err != nil || string(exp.GetCsv()) != string(svc.csvOut) {
+		t.Fatalf("export: %v, %v", exp, err)
+	}
+	imp, err := client.ImportTransactionsCSV(context.Background(), &ledgerv1.ImportTransactionsCSVRequest{Csv: []byte("a,b"), Workers: 2})
+	if err != nil || imp.GetAccepted() != 1 || imp.GetRejected() != 1 || imp.GetErrors()[0].GetIndex() != 3 {
+		t.Fatalf("import: %v, %v", imp, err)
+	}
+	if string(svc.csvIn) != "a,b" || svc.last.workers != 2 {
+		t.Fatalf("service got %q workers=%d", svc.csvIn, svc.last.workers)
+	}
+	bad := start(t, &stubService{err: &domain.ValidationError{Err: errors.New("csv is empty")}})
+	if _, err := bad.ImportTransactionsCSV(context.Background(), &ledgerv1.ImportTransactionsCSVRequest{}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("code %s, want InvalidArgument", status.Code(err))
+	}
+}
+
+func TestReportSummaryCarriesBudgetUsage(t *testing.T) {
+	limit, pct := 100.0, 25.0
+	svc := &stubService{report: domain.ReportSummary{From: "2026-11-01", To: "2026-11-30", Expenses: 25, Balance: -25,
+		Categories: []domain.CategorySummary{
+			{Category: "еда", Total: -25, Expenses: 25, BudgetLimit: &limit, BudgetUsedPercent: &pct},
+			{Category: "такси", Total: -5, Expenses: 5},
+		}}}
+	resp, err := start(t, svc).GetReportSummary(context.Background(), &ledgerv1.ReportSummaryRequest{From: "2026-11-01", To: "2026-11-30"})
+	if err != nil || len(resp.GetCategories()) != 2 {
+		t.Fatalf("%v, %v", resp, err)
+	}
+	food, taxi := resp.GetCategories()[0], resp.GetCategories()[1]
+	if !food.GetHasBudget() || food.GetBudgetLimit() != 100 || food.GetBudgetUsedPercent() != 25 || food.GetExpenses() != 25 {
+		t.Fatalf("food: %v", food)
+	}
+	if taxi.GetHasBudget() || taxi.GetBudgetUsedPercent() != 0 {
+		t.Fatalf("taxi: %v", taxi)
 	}
 }

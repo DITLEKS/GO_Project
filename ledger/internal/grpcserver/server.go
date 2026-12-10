@@ -110,10 +110,43 @@ func (s *Server) GetReportSummary(ctx context.Context, req *ledgerv1.ReportSumma
 	for _, c := range report.Categories {
 		totals[c.Category] = c.Total
 	}
-	return &ledgerv1.ReportSummaryResponse{
+	resp := &ledgerv1.ReportSummaryResponse{
 		Totals: totals, From: report.From, To: report.To,
 		Income: report.Income, Expenses: report.Expenses, Balance: report.Balance,
-	}, nil
+	}
+	for _, c := range report.Categories {
+		item := &ledgerv1.CategoryReport{Category: c.Category, Total: c.Total, Expenses: c.Expenses}
+		if c.BudgetLimit != nil && c.BudgetUsedPercent != nil {
+			item.HasBudget, item.BudgetLimit, item.BudgetUsedPercent = true, *c.BudgetLimit, *c.BudgetUsedPercent
+		}
+		resp.Categories = append(resp.Categories, item)
+	}
+	return resp, nil
+}
+
+func (s *Server) ExportTransactionsCSV(ctx context.Context, req *ledgerv1.ExportTransactionsCSVRequest) (*ledgerv1.ExportTransactionsCSVResponse, error) {
+	data, err := s.svc.ExportCSV(ctx, req.GetFrom(), req.GetTo())
+	if err != nil {
+		return nil, ToStatus("ExportTransactionsCSV", err)
+	}
+	return &ledgerv1.ExportTransactionsCSVResponse{Csv: data}, nil
+}
+
+func (s *Server) ImportTransactionsCSV(ctx context.Context, req *ledgerv1.ImportTransactionsCSVRequest) (*ledgerv1.ImportTransactionsResponse, error) {
+	result, err := s.svc.ImportCSV(ctx, req.GetCsv(), int(req.GetWorkers()))
+	if err != nil {
+		log.Printf("grpc ImportTransactionsCSV: partial result accepted=%d rejected=%d", result.Accepted, result.Rejected)
+		return nil, ToStatus("ImportTransactionsCSV", err)
+	}
+	return toProtoImportResult(result), nil
+}
+
+func toProtoImportResult(result domain.ImportResult) *ledgerv1.ImportTransactionsResponse {
+	resp := &ledgerv1.ImportTransactionsResponse{Accepted: int32(result.Accepted), Rejected: int32(result.Rejected)}
+	for _, e := range result.Errors {
+		resp.Errors = append(resp.Errors, &ledgerv1.ImportError{Index: int32(e.Index), Error: e.Error})
+	}
+	return resp
 }
 
 func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {
@@ -126,11 +159,7 @@ func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTra
 		log.Printf("grpc ImportTransactions: partial result accepted=%d rejected=%d of %d", result.Accepted, result.Rejected, len(txs))
 		return nil, ToStatus("ImportTransactions", err)
 	}
-	resp := &ledgerv1.ImportTransactionsResponse{Accepted: int32(result.Accepted), Rejected: int32(result.Rejected)}
-	for _, e := range result.Errors {
-		resp.Errors = append(resp.Errors, &ledgerv1.ImportError{Index: int32(e.Index), Error: e.Error})
-	}
-	return resp, nil
+	return toProtoImportResult(result), nil
 }
 
 func toDomainTransaction(r *ledgerv1.CreateTransactionRequest) domain.Transaction {

@@ -45,7 +45,7 @@ func TestEmptyReportHasEmptyCategoriesArray(t *testing.T) {
 func TestBulkImportHandler(t *testing.T) {
 	stub := newFakeLedger()
 	stub.importRes = &ledgerv1.ImportTransactionsResponse{Accepted: 2, Rejected: 1, Errors: []*ledgerv1.ImportError{{Index: 1, Error: "budget exceeded"}}}
-	h := NewRouterWithTimeout(stub, time.Second)
+	h := newTestRouterWithTimeout(stub, time.Second)
 	body := `[{"amount":-10,"category":" еда ","description":"обед","date":"2026-11-01"},{"amount":-99,"category":"еда"},{"amount":5,"category":"подарок"}]`
 	rec := doRequest(h, "POST", "/api/transactions/bulk?workers=2", body)
 	// Partial rejection is still 200: the client gets the full report.

@@ -12,37 +12,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable
+      # Throw-away secret for the CI stack only.
+      JWT_SECRET: ci-only-secret-0123456789abcdef0123456789abcdef
       SMOKE_CATEGORY: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SMOKE_EMAIL: ci-${{ github.run_id }}-${{ github.run_attempt }}@example.com
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-          cache: false
       - uses: docker/setup-buildx-action@v3
-      - name: Validate Compose and build both images
+      - name: Validate Compose and build all images
         run: |
           docker compose config --quiet
-          docker compose build ledger gateway
-      - name: Start dependencies
-        run: docker compose up -d --wait --wait-timeout 90 db redis
-      - name: Install Goose and apply migrations explicitly
+          docker compose build
+      - name: Start the stack (migrate runs first) and wait for /ready
         run: |
-          go install -tags='no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
-          "$(go env GOPATH)/bin/goose" -dir ledger/migrations postgres "$DATABASE_URL" up
-      - name: Start Ledger and Gateway and check HTTP from inside and outside
+          docker compose up -d
+          ./scripts/wait-ready.sh http://localhost:8080 120
+          docker compose ps -a
+          test "$(docker compose ps -a --format '{{.State}} {{.ExitCode}}' migrate)" = "exited 0"
+      - name: Check HTTP from inside and outside, run the smoke scenario
         run: |
-          docker compose up -d --wait --wait-timeout 90 ledger gateway
           docker compose exec -T gateway wget -qO- http://localhost:8080/ping
           docker compose exec -T gateway wget -qO- http://localhost:8080/ready
-          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY"
-      - name: Check persistence after restarting PostgreSQL, Ledger and Gateway
+          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --email "$SMOKE_EMAIL"
+      - name: Run the demo scenario
+        run: ./scripts/demo.sh
+      - name: Run the Google Sheets script (Code.gs) against the stack
+        run: BASE_URL=http://localhost:8080 node google-sheets/test/code.test.js
+      - name: Check persistence after restarting PostgreSQL and all services
         run: |
-          docker compose stop gateway ledger
+          docker compose stop gateway auth ledger
           docker compose restart db
-          docker compose up -d --wait --wait-timeout 90 ledger gateway
-          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --verify-only
+          docker compose up -d
+          ./scripts/wait-ready.sh http://localhost:8080 120
+          python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --email "$SMOKE_EMAIL" --verify-only
       - name: Logs
         if: always()
         run: |

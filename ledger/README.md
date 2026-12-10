@@ -1,6 +1,6 @@
 # Ledger: PostgreSQL + Redis
 
-Хранение бюджетов/транзакций — только PostgreSQL, отчёты — Redis TTL 30 секунд. Ledger — отдельный процесс с gRPC-сервером `LedgerService` (`cmd/server`, порт `LEDGER_GRPC_PORT`, по умолчанию 50051); Gateway вызывает его только по gRPC. Контракт — `proto/ledger/v1/ledger.proto`, сгенерированный код — `ledger/v1`. Данные не очищаются при старте/закрытии.
+Бюджеты и транзакции лежат только в PostgreSQL, отчёты кешируются в Redis на 30 секунд. Все данные привязаны к пользователю. Его id Ledger берёт из метаданных gRPC `x-user-id` (их ставит Gateway после проверки JWT). Без этого заголовка сервер отвечает `Unauthenticated`. Ledger — отдельный процесс с gRPC-сервером `LedgerService` (`cmd/server`, порт `LEDGER_GRPC_PORT`, по умолчанию 50051); Gateway вызывает его только по gRPC. Контракт — `proto/ledger/v1/ledger.proto`, сгенерированный код — `ledger/v1`. Данные не очищаются при старте/закрытии.
 
 ## Слои
 
@@ -27,7 +27,7 @@ if err != nil {
 defer closeFn()
 ```
 
-Методы `Service`: `SetBudget` (UPSERT, возвращает нормализованный бюджет), `ListBudgets`, `AddTransaction` (возвращает запись с SQL ID), `ListTransactions`, `ReportSummary`. Все принимают `context.Context`. Ошибки валидации — `ledger.ValidationError`, превышение лимита — `ledger.ErrBudgetExceeded`. `ledger.LoadBudgets(ctx, svc, io.Reader)` загружает бюджеты из JSON.
+Методы `Service`: `SetBudget` (upsert по паре «пользователь, категория»), `ListBudgets`, `AddTransaction` (возвращает запись с id из базы), `ListTransactions`, `ImportTransactions`, `ReportSummary` (по категориям считает расходы, лимит и процент его использования), `ExportCSV`, `ImportCSV`. Пользователя методы берут из контекста: `domain.WithUser(ctx, id)`. Все принимают `context.Context`. Ошибки валидации — `ledger.ValidationError`, превышение лимита — `ledger.ErrBudgetExceeded`. `ledger.LoadBudgets(ctx, svc, io.Reader)` загружает бюджеты из JSON.
 
 Отрицательные суммы — расходы, положительные — доходы; доход не уменьшает расходы. Категория без бюджета не ограничивается. Правило «потрачено + новая сумма ≤ лимит» проверяет сервис; проверка и INSERT атомарны (одна SQL-транзакция с advisory lock категории). Суммы — NUMERIC(14,2), даты — DATE; пустая дата становится сегодняшней UTC-датой.
 
@@ -42,6 +42,7 @@ set -a; . ./.env; set +a
 go install -tags='no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
 export PATH="$(go env GOPATH)/bin:$PATH"
 goose -dir ledger/migrations postgres "$DATABASE_URL" up
+goose -table auth_goose_db_version -dir auth/migrations postgres "$DATABASE_URL" up   # для Auth
 (cd ledger && go run ./cmd/server)
 # Откат последней миграции (удаляет таблицу):
 # goose -dir ledger/migrations postgres "$DATABASE_URL" down
@@ -63,14 +64,25 @@ curl -i 'localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
 
 Повторный отчёт логирует cache hit. Запись меняет поколение кеша, TTL 30 секунд; сбой Redis после старта → чтение SQL. Используйте отдельный REDIS_DB для тестов/разных БД. Перезапуск сохраняет данные; `docker compose down -v` удаляет том.
 
+## CSV
+
+`ExportCSV(from, to)` пишет `date,amount,category,description` от старых записей к новым. Значения, которые начинаются с `=`, `+`, `@`, табуляции или возврата каретки, получают апостроф в начале.
+
+`ImportCSV` понимает BOM, разделители `,` и `;`, русские и английские заголовки в любом порядке, даты `ГГГГ-ММ-ДД` и `ДД.ММ.ГГГГ`, десятичную запятую. В файле не больше 5000 строк. Верные строки сохраняет пул воркеров (тот же, что в `ImportTransactions`). Ошибки возвращаются с номером строки файла, заголовок считается строкой 1.
+
+## Пользователи
+
+Миграция `00003_user_id.sql` добавляет `user_id` в бюджеты и транзакции, ограничение `UNIQUE (user_id, category)` и индекс `(user_id, category, date)`. Advisory-блокировка категории и ключи кеша отчётов тоже учитывают пользователя. `user_id = 0` — данные, созданные до появления авторизации.
+
 ## gRPC-сервер
 
-Запуск: `make run-ledger` или `(cd ledger && go run ./cmd/server)`. Переменные: `LEDGER_GRPC_PORT` (50051), `SHUTDOWN_TIMEOUT` (10s), `DATABASE_URL`, `REDIS_*`. Сервер слушает `0.0.0.0:$LEDGER_GRPC_PORT`, логирует каждый вызов с кодом ответа и регистрирует стандартный gRPC health-сервис: статус зависит от `Ping` PostgreSQL (проверка раз в 2 секунды). `ledger healthcheck` — та же проверка для Docker.
+Запуск: `make run-ledger` или `(cd ledger && go run ./cmd/server)`. Переменные: `LEDGER_GRPC_PORT` (50051), `SHUTDOWN_TIMEOUT` (10s), `DATABASE_URL`, `REDIS_*`. Не публикуйте этот порт наружу: Ledger верит заголовку `x-user-id`, поэтому достучаться до него должен только Gateway. Сервер слушает `0.0.0.0:$LEDGER_GRPC_PORT`, логирует каждый вызов с кодом ответа и регистрирует стандартный gRPC health-сервис: статус зависит от `Ping` PostgreSQL (проверка раз в 2 секунды). `ledger healthcheck` — та же проверка для Docker.
 
 | Ошибка сервиса | Код gRPC |
 |---|---|
 | `ValidationError` | `InvalidArgument` (текст ошибки сохраняется) |
 | `ErrBudgetExceeded` | `FailedPrecondition` (`budget exceeded`) |
+| нет или неверный `x-user-id` | `Unauthenticated` |
 | `context.DeadlineExceeded` / `context.Canceled` | `DeadlineExceeded` / `Canceled` |
 | остальное | `Internal` (детали только в логе сервера) |
 

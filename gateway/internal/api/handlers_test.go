@@ -22,12 +22,13 @@ func TestMain(m *testing.M) {
 func newRouter(t *testing.T) (http.Handler, *fakeLedger) {
 	t.Helper()
 	f := newFakeLedger()
-	return NewRouter(f), f
+	return newTestRouter(f), f
 }
 
 func doRequest(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tokenFor(testUserID))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -129,7 +130,7 @@ func TestTransactionsHTTP(t *testing.T) {
 
 func TestRoutingErrors(t *testing.T) {
 	t.Parallel()
-	h := NewRouter(nil)
+	h := newTestRouter(nil)
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -150,10 +151,10 @@ func TestRoutingErrors(t *testing.T) {
 
 func TestReadyEndpoint(t *testing.T) {
 	// Without a check the process is considered ready.
-	requireJSON(t, doRequest(NewRouter(nil), "GET", "/ready", ""), 200)
+	requireJSON(t, doRequest(newTestRouter(nil), "GET", "/ready", ""), 200)
 
 	var failure error
-	h := NewRouter(nil, WithReadiness(func(context.Context) error { return failure }))
+	h := newTestRouter(nil, WithReadiness(func(context.Context) error { return failure }))
 	rec := doRequest(h, "GET", "/ready", "")
 	requireJSON(t, rec, 200)
 	if got := decodeBody[map[string]string](t, rec); got["status"] != "ready" {
@@ -169,7 +170,7 @@ func TestLoggingMiddleware(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(io.Discard) })
-	doRequest(NewRouter(nil), "GET", "/ping", "")
+	doRequest(newTestRouter(nil), "GET", "/ping", "")
 	if !strings.Contains(buf.String(), "GET /ping") {
 		t.Fatal(buf.String())
 	}

@@ -1,5 +1,11 @@
-# db + redis + ledger (gRPC) + gateway (HTTP). All settings come from .env
-# (see .env.example); every variable has a default, so the stack also starts without .env.
+# Expense analytics: db + redis + migrate (one-shot) + ledger + auth + gateway [+ caddy].
+#
+#   cp .env.example .env     # set JWT_SECRET (openssl rand -hex 32)
+#   docker compose up -d --build
+#   curl http://localhost:8080/ping
+#
+# Public HTTPS address on a server:  docker compose --profile public up -d --build
+# Every variable has a default except JWT_SECRET, which must be set (see .env.example).
 services:
   db:
     image: postgres:16-alpine
@@ -28,6 +34,19 @@ services:
       timeout: 3s
       retries: 20
 
+  # Applies the Goose migrations of Ledger and Auth and exits with code 0.
+  migrate:
+    image: cashapp-migrate:local
+    build:
+      context: .
+      dockerfile: deploy/migrate/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   ledger:
     image: cashapp-ledger:local
     build:
@@ -45,15 +64,39 @@ services:
     expose:
       - "${LEDGER_GRPC_PORT:-50051}"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
-    # Ledger exits if the schema is missing (migrations not applied yet); retry until goose up is done.
     restart: on-failure
     stop_grace_period: 20s
     healthcheck:
       test: ["CMD", "/app/ledger", "healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  auth:
+    image: cashapp-auth:local
+    build:
+      context: ./auth
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
+      AUTH_GRPC_PORT: ${AUTH_GRPC_PORT:-50052}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required - generate one with openssl rand -hex 32}
+      JWT_TTL: ${JWT_TTL:-24h}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    expose:
+      - "${AUTH_GRPC_PORT:-50052}"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: on-failure
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "/app/auth", "healthcheck"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -68,12 +111,17 @@ services:
       - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
     environment:
       LEDGER_ADDR: ${LEDGER_ADDR:-ledger:50051}
+      AUTH_ADDR: ${AUTH_ADDR:-auth:50052}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required - generate one with openssl rand -hex 32}
       GATEWAY_REQUEST_TIMEOUT: ${GATEWAY_REQUEST_TIMEOUT:-2s}
+      GATEWAY_IMPORT_TIMEOUT: ${GATEWAY_IMPORT_TIMEOUT:-30s}
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
     depends_on:
       db:
         condition: service_healthy
       ledger:
+        condition: service_healthy
+      auth:
         condition: service_healthy
     restart: on-failure
     stop_grace_period: 20s
@@ -84,8 +132,26 @@ services:
       retries: 12
       start_period: 5s
 
+  # Optional public HTTPS entry point: docker compose --profile public up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["public"]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres-data:
+  caddy-data:
 
 networks:
   default:

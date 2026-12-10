@@ -9,7 +9,7 @@ import (
 func TestRequestTimeoutReturns504(t *testing.T) {
 	slow := newFakeLedger()
 	slow.blockOnCtx = true // the fake waits for the gRPC context deadline, like a stuck Ledger
-	h := NewRouterWithTimeout(slow, 20*time.Millisecond)
+	h := newTestRouterWithTimeout(slow, 20*time.Millisecond)
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", "/api/reports/summary?from=2026-11-01&to=2026-11-30", ""},
 		{"GET", "/api/transactions", ""},
@@ -32,7 +32,7 @@ func TestRequestTimeoutReturns504(t *testing.T) {
 func TestTimeoutDoesNotChangeOtherErrors(t *testing.T) {
 	slow := newFakeLedger()
 	slow.blockOnCtx = true
-	h := NewRouterWithTimeout(slow, 20*time.Millisecond)
+	h := newTestRouterWithTimeout(slow, 20*time.Millisecond)
 	// Invalid dates are rejected before Ledger is called.
 	requireError(t, doRequest(h, "GET", "/api/reports/summary?from=bad&to=2026-11-30", ""), http.StatusBadRequest, reportRangeMessage)
 	requireError(t, doRequest(h, "GET", "/api/nope", ""), http.StatusNotFound, "not found")

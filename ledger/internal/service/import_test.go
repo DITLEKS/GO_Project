@@ -94,8 +94,8 @@ func TestImportTransactions(t *testing.T) {
 	}
 	txs = append(txs,
 		domain.Transaction{Amount: 500, Category: "зарплата", Date: "2026-11-01"}, // 40: accepted
-		domain.Transaction{Amount: 0, Category: "еда"},                           // 41: invalid amount
-		domain.Transaction{Amount: -5},                                           // 42: empty category
+		domain.Transaction{Amount: 0, Category: "еда"},                            // 41: invalid amount
+		domain.Transaction{Amount: -5},                                            // 42: empty category
 		domain.Transaction{Amount: -99999, Category: "такси", Date: "2026-11-02"}, // 43: no budget, accepted
 	)
 	result, err := svc.ImportTransactions(ctx, txs, 4)

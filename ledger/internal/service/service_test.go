@@ -185,7 +185,7 @@ func TestReportSummaryConcurrent(t *testing.T) {
 	if report.Income != 1000 || report.Expenses != 165.50 || report.Balance != 834.50 {
 		t.Fatalf("incorrect totals: %+v", report)
 	}
-	want := []domain.CategorySummary{{Category: "еда", Total: -125.50}, {Category: "зарплата", Total: 1000}, {Category: "транспорт", Total: -40}}
+	want := []domain.CategorySummary{{Category: "еда", Total: -125.50, Expenses: 125.50}, {Category: "зарплата", Total: 1000}, {Category: "транспорт", Total: -40, Expenses: 40}}
 	if len(report.Categories) != len(want) {
 		t.Fatalf("incorrect categories: %+v", report.Categories)
 	}

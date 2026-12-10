@@ -9,7 +9,8 @@
 - Не больше 1000 транзакций и 1 МБ в одном запросе.
 
 ```bash
-curl -i -X POST 'localhost:8080/api/transactions/bulk?workers=4' \
+# сначала получите токен: TOKEN=$(curl -s -X POST localhost:8080/api/auth/login -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"..."}' | jq -r .access_token)
+curl -i -X POST 'localhost:8080/api/transactions/bulk?workers=4' -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '[
     {"amount":-60,"category":"еда","date":"2026-11-01"},
@@ -77,3 +78,7 @@ producer -> jobs -> N воркеров -> results -> коллектор
 - `gateway/internal/api/bulk_test.go` — обработчик на заглушке (200, 400, 405, 504) и сквозной сценарий с PostgreSQL и Redis при заданной `TEST_DATABASE_URL`.
 
 CI запускает все тесты обоих модулей с флагом `-race`.
+
+## Импорт из CSV
+
+`POST /api/transactions/import?workers=N` принимает CSV-файл и обрабатывает его тем же пулом воркеров. Формат файла и ответ с ошибками по строкам описаны в [README](../README.md#формат-csv).

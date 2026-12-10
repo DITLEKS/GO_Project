@@ -17,17 +17,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://localhost:8080")
     parser.add_argument("--category", default=None)
+    parser.add_argument("--email", default=None, help="user created by the first run (needed for --verify-only)")
+    parser.add_argument("--password", default="smoke-password-123")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
-    if args.verify_only and not args.category:
-        parser.error("--verify-only requires --category from the first run")
+    if args.verify_only and not (args.category and args.email):
+        parser.error("--verify-only requires --category and --email from the first run")
     category = args.category or "docker-smoke-" + uuid.uuid4().hex
+    email = args.email or f"smoke-{uuid.uuid4().hex[:12]}@example.com"
+    token = None
 
-    def request(method, path, body=None, expected=200):
+    def request(method, path, body=None, expected=200, auth=True, text=False):
         data = None if body is None else json.dumps(body).encode()
+        headers = {"Content-Type": "application/json"}
+        if auth and token:
+            headers["Authorization"] = "Bearer " + token
         req = urllib.request.Request(
-            args.base_url.rstrip("/") + path, data=data, method=method,
-            headers={"Content-Type": "application/json"},
+            args.base_url.rstrip("/") + path, data=data, method=method, headers=headers,
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as response:
@@ -35,11 +41,19 @@ def main():
         except urllib.error.HTTPError as error:
             status, raw = error.code, error.read()
         require(status == expected, f"{method} {path}: {status}, expected {expected}: {raw!r}")
-        return json.loads(raw)
+        return raw.decode() if text else json.loads(raw)
 
     require(request("GET", "/ping").get("message") == "pong", "ping is not pong")
     require(request("GET", "/ready").get("status") == "ready", "gateway is not ready (Ledger unreachable?)")
-    if not args.verify_only:
+
+    # Every /api call needs a token; only /ping, /ready, /docs and /api/auth/* are public.
+    request("GET", "/api/transactions", expected=401, auth=False)
+    if args.verify_only:
+        token = request("POST", "/api/auth/login", {"email": email, "password": args.password}, 200, auth=False)["access_token"]
+    else:
+        token = request("POST", "/api/auth/register", {"email": email, "password": args.password}, 201, auth=False)["access_token"]
+        request("POST", "/api/auth/register", {"email": email, "password": args.password}, 409, auth=False)
+        request("POST", "/api/auth/login", {"email": email, "password": "wrong-password-1"}, 401, auth=False)
         request("POST", "/api/budgets", {"category": category, "limit": 100}, 201)
         request("POST", "/api/transactions", {
             "category": category, "amount": -25, "date": "2026-12-01",
@@ -61,7 +75,14 @@ def main():
     report = request("GET", "/api/reports/summary?from=2026-12-01&to=2026-12-31")
     found = [r for r in report.get("categories", []) if r.get("category") == category]
     require(len(found) == 1 and abs(float(found[0]["total"]) + 50) < 0.001, f"wrong report: {found}")
-    print(f"OK: all checks passed; category={category}")
+    exported = request("GET", "/api/transactions/export.csv?from=2026-12-01&to=2026-12-31", text=True)
+    require(category in exported, "CSV export does not contain the smoke transactions")
+    if not args.verify_only:
+        # Data is private: a second user must not see it.
+        other = request("POST", "/api/auth/register", {"email": "other-" + email, "password": args.password}, 201, auth=False)
+        token = other["access_token"]
+        require(request("GET", "/api/transactions") == [], "another user can see foreign transactions")
+    print(f"OK: all checks passed; category={category} email={email}")
 
 
 if __name__ == "__main__":

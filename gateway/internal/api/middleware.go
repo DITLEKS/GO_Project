@@ -11,8 +11,8 @@ import (
 
 const (
 	DefaultRequestTimeout = 2 * time.Second
-	requestTimeoutEnv = "GATEWAY_REQUEST_TIMEOUT"
-	timeoutMessage = "request timeout"
+	requestTimeoutEnv     = "GATEWAY_REQUEST_TIMEOUT"
+	timeoutMessage        = "request timeout"
 )
 
 type Middleware func(next http.Handler) http.Handler
@@ -30,6 +30,29 @@ func JSONContentType(next http.Handler) http.Handler {
 		w.Header().Set("Content-Type", contentTypeJSON)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// SecurityHeaders adds headers that are safe for every response.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ImportTimeout reads GATEWAY_IMPORT_TIMEOUT (default 30s).
+func ImportTimeout() time.Duration {
+	raw := os.Getenv("GATEWAY_IMPORT_TIMEOUT")
+	if raw == "" {
+		return DefaultImportTimeout
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		log.Printf("GATEWAY_IMPORT_TIMEOUT=%q is not a positive duration; using %s", raw, DefaultImportTimeout)
+		return DefaultImportTimeout
+	}
+	return d
 }
 
 func RequestTimeout() time.Duration {

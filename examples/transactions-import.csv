@@ -1,0 +1,7 @@
+date,amount,category,description
+2026-12-01,-350.00,demo-food,Lunch
+2026-12-02,-1200.00,demo-transport,Monthly pass
+2026-12-03,-89.90,demo-food,Coffee beans
+2026-12-04,abc,demo-food,Row with a bad amount
+2026-12-05,-4200.00,demo-food,Row that exceeds the food budget
+2026-12-06,50000.00,demo-salary,Freelance income

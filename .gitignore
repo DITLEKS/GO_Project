@@ -22,3 +22,4 @@ go.work
 
 # Built binaries (make build)
 bin/
+__pycache__/

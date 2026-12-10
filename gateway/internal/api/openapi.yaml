@@ -1,0 +1,395 @@
+openapi: 3.0.3
+info:
+  title: Expense Analytics API
+  version: 1.0.0
+  description: |
+    Personal expense analytics. Gateway accepts HTTP/JSON, checks the JWT and forwards the
+    call over gRPC to Ledger (transactions, budgets, reports, CSV) and Auth (register, login).
+
+    How to use it:
+    1. `POST /api/auth/register` (or `/api/auth/login`) returns `access_token`.
+    2. Send `Authorization: Bearer <access_token>` with every other `/api/*` request.
+    3. Every user sees only their own transactions and budgets.
+
+    Amounts: a negative `amount` is an expense, a positive one is income. Dates are `YYYY-MM-DD`.
+    A budget is a cumulative limit of expenses for a category: an expense that would exceed it
+    is rejected with 409 and is not saved.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose
+tags:
+  - name: system
+  - name: auth
+  - name: budgets
+  - name: transactions
+  - name: reports
+security:
+  - bearerAuth: []
+paths:
+  /ping:
+    get:
+      tags: [system]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: The process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: {type: string, example: pong}
+  /ready:
+    get:
+      tags: [system]
+      summary: Readiness probe (Ledger and Auth answer their gRPC health checks)
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ready}
+        '503':
+          $ref: '#/components/responses/NotReady'
+  /api/auth/register:
+    post:
+      tags: [auth]
+      summary: Create an account and get a token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Token'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409':
+          description: The email is already registered
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Get a token for an existing account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '200':
+          description: Logged in
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Token'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401':
+          description: Wrong email or password
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/budgets:
+    get:
+      tags: [budgets]
+      summary: List budgets of the current user
+      responses:
+        '200':
+          description: Budgets ordered by category
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Budget'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      tags: [budgets]
+      summary: Create or update (upsert) the budget of a category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Budget'}
+      responses:
+        '201':
+          description: Saved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Budget'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/transactions:
+    get:
+      tags: [transactions]
+      summary: List transactions of the current user (newest first)
+      responses:
+        '200':
+          description: Transactions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Transaction'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      tags: [transactions]
+      summary: Add a transaction (the budget limit is checked first)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewTransaction'}
+      responses:
+        '201':
+          description: Saved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transaction'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/BudgetExceeded'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/transactions/bulk:
+    post:
+      tags: [transactions]
+      summary: Import a JSON array of transactions (worker pool)
+      parameters:
+        - $ref: '#/components/parameters/Workers'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 1000
+              items: {$ref: '#/components/schemas/NewTransaction'}
+      responses:
+        '200':
+          description: Summary; rejected elements are listed with their index in the array
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '504': {$ref: '#/components/responses/Timeout'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/transactions/export.csv:
+    get:
+      tags: [transactions]
+      summary: Export transactions as CSV (date,amount,category,description)
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date}, description: 'First day (inclusive)'}
+        - {name: to, in: query, schema: {type: string, format: date}, description: 'Last day (inclusive)'}
+      responses:
+        '200':
+          description: CSV file, oldest first
+          content:
+            text/csv:
+              schema: {type: string}
+              example: |
+                date,amount,category,description
+                2026-11-01,-450.00,food,lunch
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/transactions/import:
+    post:
+      tags: [transactions]
+      summary: Import transactions from CSV
+      description: |
+        The first line is a header with the columns `date`, `amount`, `category` and optionally
+        `description` (Russian names дата, сумма, категория, описание also work; the delimiter
+        is `,` or `;`; dates are `YYYY-MM-DD` or `DD.MM.YYYY`). Rows are validated one by one:
+        rows with errors are reported with their line number and the rest are imported.
+        Limits: 1 MiB and 5000 rows.
+      parameters:
+        - $ref: '#/components/parameters/Workers'
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: {type: string}
+            example: |
+              date,amount,category,description
+              2026-11-01,-450.00,food,lunch
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '200':
+          description: Summary. `errors[].index` is the line number in the file (the header is line 1).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413':
+          description: The file is larger than 1 MiB
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '504': {$ref: '#/components/responses/Timeout'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/reports/summary:
+    get:
+      tags: [reports]
+      summary: Report for a period (cached in Redis for 30 seconds)
+      description: |
+        Totals per category, budget usage (`budget_used_percent` = expenses of the period / limit * 100)
+        and overall income, expenses and balance. The server log shows `report cache hit` or `report cache miss`.
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date}, description: 'First day (inclusive)'}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}, description: 'Last day (inclusive)'}
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Report'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '504': {$ref: '#/components/responses/Timeout'}
+        '500': {$ref: '#/components/responses/InternalError'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Workers:
+      name: workers
+      in: query
+      description: Number of parallel workers, 1-8 (default chosen by the server)
+      schema: {type: integer, minimum: 1, maximum: 8}
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: category must not be empty}
+    Unauthorized:
+      description: Missing, invalid or expired token
+      headers:
+        WWW-Authenticate: {schema: {type: string}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: missing bearer token}
+    BudgetExceeded:
+      description: The budget limit of the category would be exceeded; nothing was saved
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: budget exceeded}
+    Timeout:
+      description: The request took too long
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: request timeout}
+    InternalError:
+      description: Unexpected error (details are only in the server log)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: internal server error}
+    NotReady:
+      description: A dependency is not ready
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: not ready}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, format: email, example: user@example.com}
+        password: {type: string, format: password, minLength: 8, maxLength: 72}
+    Token:
+      type: object
+      properties:
+        user_id: {type: integer, format: int64, example: 1}
+        email: {type: string, example: user@example.com}
+        access_token: {type: string, description: JWT (HS256)}
+        token_type: {type: string, example: Bearer}
+        expires_in: {type: integer, description: Seconds until expiry, example: 86400}
+        expires_at: {type: string, format: date-time}
+    Budget:
+      type: object
+      required: [category, limit]
+      properties:
+        category: {type: string, example: food}
+        limit: {type: number, format: double, exclusiveMinimum: true, minimum: 0, example: 20000}
+        period: {type: string, example: month}
+    NewTransaction:
+      type: object
+      required: [amount, category]
+      properties:
+        amount: {type: number, format: double, description: 'Negative is an expense; positive is income', example: -450.5}
+        category: {type: string, example: food}
+        description: {type: string, example: lunch}
+        date: {type: string, format: date, description: Defaults to today, example: '2026-11-01'}
+    Transaction:
+      allOf:
+        - $ref: '#/components/schemas/NewTransaction'
+        - type: object
+          properties:
+            id: {type: integer, example: 17}
+    ImportResult:
+      type: object
+      properties:
+        accepted: {type: integer}
+        rejected: {type: integer}
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              index: {type: integer}
+              error: {type: string}
+    CategoryReport:
+      type: object
+      properties:
+        category: {type: string}
+        total: {type: number, description: Signed total (income minus expenses)}
+        expenses: {type: number, description: Money spent in the period}
+        budget_limit: {type: number, description: Present only if the category has a budget}
+        budget_used_percent: {type: number, description: expenses / budget_limit * 100, example: 37.78}
+    Report:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        income: {type: number}
+        expenses: {type: number}
+        balance: {type: number}
+        categories:
+          type: array
+          items: {$ref: '#/components/schemas/CategoryReport'}

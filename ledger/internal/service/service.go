@@ -26,6 +26,10 @@ type Service interface {
 	ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (domain.ImportResult, error)
 	ListTransactions(ctx context.Context) ([]domain.Transaction, error)
 	ReportSummary(ctx context.Context, from, to time.Time) (domain.ReportSummary, error)
+	// ExportCSV returns the user's transactions (optionally limited by from/to, YYYY-MM-DD) as CSV.
+	ExportCSV(ctx context.Context, from, to string) ([]byte, error)
+	// ImportCSV parses CSV and imports it like ImportTransactions. Error indexes are line numbers of the file.
+	ImportCSV(ctx context.Context, data []byte, workers int) (domain.ImportResult, error)
 }
 
 // Ledger implements Service on top of the domain contracts.
@@ -57,6 +61,8 @@ func (s *Ledger) SetBudget(ctx context.Context, b domain.Budget) (domain.Budget,
 	if err != nil {
 		return domain.Budget{}, err
 	}
+	// Reports contain the budget limits, so a cached report is stale now.
+	s.invalidateReports(ctx)
 	return b, nil
 }
 

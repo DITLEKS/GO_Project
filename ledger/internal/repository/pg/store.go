@@ -41,13 +41,14 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 // WithCategoryLock runs fn in one SQL transaction under an advisory lock of the category.
 // The lock is shared by budget upserts and expense inserts, including absent budget rows.
+// It is taken per user and category, so users never block each other.
 func (s *Store) WithCategoryLock(ctx context.Context, category string, fn func(ctx context.Context) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", category); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("%d:%s", domain.UserFromContext(ctx), category)); err != nil {
 		return fmt.Errorf("lock category: %w", err)
 	}
 	if err := fn(context.WithValue(ctx, txKey{}, tx)); err != nil {

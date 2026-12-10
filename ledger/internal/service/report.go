@@ -29,7 +29,7 @@ func (s *Ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 	if s.cache != nil {
 		version, err := s.cache.Version(ctx)
 		if err == nil {
-			key = fmt.Sprintf("report:summary:%s:%s:v%s", fromDate, toDate, version)
+			key = fmt.Sprintf("report:summary:u%d:%s:%s:v%s", domain.UserFromContext(ctx), fromDate, toDate, version)
 			if data, err := s.cache.Get(ctx, key); err == nil {
 				var cached domain.ReportSummary
 				if json.Unmarshal(data, &cached) == nil && cached.From == fromDate && cached.To == toDate && cached.Categories != nil {
@@ -45,9 +45,23 @@ func (s *Ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 	if err != nil {
 		return domain.ReportSummary{}, err
 	}
+	budgets, err := s.budgets.List(ctx)
+	if err != nil {
+		return domain.ReportSummary{}, err
+	}
+	limits := make(map[string]float64, len(budgets))
+	for _, b := range budgets {
+		limits[b.Category] = b.Limit
+	}
 	result := domain.ReportSummary{From: fromDate, To: toDate, Categories: make([]domain.CategorySummary, 0, len(rows))}
 	for _, row := range rows {
-		result.Categories = append(result.Categories, domain.CategorySummary{Category: row.Category, Total: row.Total})
+		item := domain.CategorySummary{Category: row.Category, Total: roundMoney(row.Total), Expenses: roundMoney(row.Expenses)}
+		if limit, ok := limits[row.Category]; ok && limit > 0 {
+			l := roundMoney(limit)
+			pct := roundMoney(item.Expenses / limit * 100)
+			item.BudgetLimit, item.BudgetUsedPercent = &l, &pct
+		}
+		result.Categories = append(result.Categories, item)
 		result.Income += row.Income
 		result.Expenses += row.Expenses
 	}

@@ -3,7 +3,9 @@ package api
 import (
 	"sort"
 	"strings"
+	"time"
 
+	authv1 "github.com/DITLEKS/GO_Project/gateway/auth/v1"
 	ledgerv1 "github.com/DITLEKS/GO_Project/gateway/ledger/v1"
 )
 
@@ -40,9 +42,42 @@ type BudgetResponse struct {
 }
 
 // CategorySummary — итог по одной категории (со знаком).
+// expenses — потрачено за период; budget_limit и budget_used_percent есть только у категорий с бюджетом.
 type CategorySummary struct {
-	Category string  `json:"category"`
-	Total    float64 `json:"total"`
+	Category          string   `json:"category"`
+	Total             float64  `json:"total"`
+	Expenses          float64  `json:"expenses"`
+	BudgetLimit       *float64 `json:"budget_limit,omitempty"`
+	BudgetUsedPercent *float64 `json:"budget_used_percent,omitempty"`
+}
+
+// CredentialsRequest — тело POST /api/auth/register и /api/auth/login.
+type CredentialsRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+// TokenResponse — ответ регистрации и входа.
+type TokenResponse struct {
+	UserID      int64  `json:"user_id"`
+	Email       string `json:"email"`
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int64  `json:"expires_in"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+// NewTokenResponse строит ответ; expires_in — секунды до окончания жизни токена.
+func NewTokenResponse(r *authv1.AuthResponse, now time.Time) TokenResponse {
+	exp := time.Unix(r.GetExpiresAt(), 0).UTC()
+	left := int64(exp.Sub(now).Seconds())
+	if left < 0 {
+		left = 0
+	}
+	return TokenResponse{
+		UserID: r.GetUserId(), Email: r.GetEmail(), AccessToken: r.GetAccessToken(),
+		TokenType: "Bearer", ExpiresIn: left, ExpiresAt: exp.Format(time.RFC3339),
+	}
 }
 
 // ReportSummaryResponse — ответ GET /api/reports/summary; формат не менялся.
@@ -130,8 +165,19 @@ func NewBudgetResponses(list []*ledgerv1.Budget) []BudgetResponse {
 // категории сортируются по имени (как отдавал Ledger раньше).
 func NewReportSummaryResponse(r *ledgerv1.ReportSummaryResponse) ReportSummaryResponse {
 	categories := make([]CategorySummary, 0, len(r.GetTotals()))
-	for category, total := range r.GetTotals() {
-		categories = append(categories, CategorySummary{Category: category, Total: total})
+	if len(r.GetCategories()) > 0 {
+		for _, c := range r.GetCategories() {
+			item := CategorySummary{Category: c.GetCategory(), Total: c.GetTotal(), Expenses: c.GetExpenses()}
+			if c.GetHasBudget() {
+				limit, pct := c.GetBudgetLimit(), c.GetBudgetUsedPercent()
+				item.BudgetLimit, item.BudgetUsedPercent = &limit, &pct
+			}
+			categories = append(categories, item)
+		}
+	} else {
+		for category, total := range r.GetTotals() {
+			categories = append(categories, CategorySummary{Category: category, Total: total})
+		}
 	}
 	sort.Slice(categories, func(i, j int) bool { return categories[i].Category < categories[j].Category })
 	return ReportSummaryResponse{

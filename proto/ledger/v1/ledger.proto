@@ -61,6 +61,34 @@ message ReportSummaryResponse {
   double income = 4;
   double expenses = 5;
   double balance = 6;
+  // Per-category details: expenses in the period and budget usage.
+  repeated CategoryReport categories = 7;
+}
+
+// has_budget is false when the category has no budget; limit and used_percent are then 0.
+message CategoryReport {
+  string category = 1;
+  double total = 2;
+  double expenses = 3;
+  bool has_budget = 4;
+  double budget_limit = 5;
+  double budget_used_percent = 6;
+}
+
+// CSV export: from/to are optional inclusive dates (YYYY-MM-DD).
+message ExportTransactionsCSVRequest {
+  string from = 1;
+  string to = 2;
+}
+
+message ExportTransactionsCSVResponse {
+  bytes csv = 1;
+}
+
+// CSV import: header date,amount,category,description. Error indexes are CSV line numbers.
+message ImportTransactionsCSVRequest {
+  bytes csv = 1;
+  int32 workers = 2;
 }
 
 // Bulk import (POST /api/transactions/bulk). workers = 0 means the default.
@@ -87,4 +115,6 @@ service LedgerService {
   rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
   rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
   rpc ImportTransactions(ImportTransactionsRequest) returns (ImportTransactionsResponse);
+  rpc ExportTransactionsCSV(ExportTransactionsCSVRequest) returns (ExportTransactionsCSVResponse);
+  rpc ImportTransactionsCSV(ImportTransactionsCSVRequest) returns (ImportTransactionsResponse);
 }

@@ -122,7 +122,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
-	srv := grpc.NewServer(grpc.UnaryInterceptor(logUnary))
+	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(logUnary, grpcserver.UserInterceptor))
 	ledgerv1.RegisterLedgerServiceServer(srv, grpcserver.New(svc))
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(srv, hs)

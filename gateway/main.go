@@ -18,12 +18,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	authv1 "github.com/DITLEKS/GO_Project/gateway/auth/v1"
 	"github.com/DITLEKS/GO_Project/gateway/internal/api"
 	ledgerv1 "github.com/DITLEKS/GO_Project/gateway/ledger/v1"
 )
 
 const (
 	defaultLedgerAddr      = "localhost:50051"
+	defaultAuthAddr        = "localhost:50052"
 	defaultPort            = "8080"
 	defaultShutdownTimeout = 10 * time.Second
 	startupProbeTimeout    = 5 * time.Second
@@ -56,17 +58,34 @@ func run() error {
 		return fmt.Errorf("GATEWAY_PORT=%q is not a valid port", port)
 	}
 
+	// The secret is shared with Auth; the token is validated locally, without a call to Auth.
+	verifier, err := api.NewVerifier(os.Getenv("JWT_SECRET"))
+	if err != nil {
+		return err
+	}
+	authAddr := envOr("AUTH_ADDR", defaultAuthAddr)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// The client is lazy and reconnects by itself, so Gateway can start before Ledger.
-	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// Every call to Ledger carries the user id from the JWT (see api.UserMetadataInterceptor).
+	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(api.UserMetadataInterceptor))
 	if err != nil {
 		return fmt.Errorf("create Ledger gRPC client for LEDGER_ADDR=%q: %w", ledgerAddr, err)
 	}
 	defer conn.Close()
 	client := ledgerv1.NewLedgerServiceClient(conn)
 	health := healthpb.NewHealthClient(conn)
+
+	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return fmt.Errorf("create Auth gRPC client for AUTH_ADDR=%q: %w", authAddr, err)
+	}
+	defer authConn.Close()
+	authClient := authv1.NewAuthServiceClient(authConn)
+	authHealth := healthpb.NewHealthClient(authConn)
 
 	var shuttingDown atomic.Bool
 	ready := func(ctx context.Context) error {
@@ -80,25 +99,32 @@ func run() error {
 		if resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 			return fmt.Errorf("ledger status is %s", resp.GetStatus())
 		}
+		resp, err = authHealth.Check(ctx, &healthpb.HealthCheckRequest{})
+		if err != nil {
+			return fmt.Errorf("auth health check: %w", err)
+		}
+		if resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+			return fmt.Errorf("auth status is %s", resp.GetStatus())
+		}
 		return nil
 	}
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, startupProbeTimeout)
 	if err := ready(probeCtx); err != nil {
-		log.Printf("Gateway: Ledger at %s is not reachable yet (%v); /ready will answer 503 until it is", ledgerAddr, err)
+		log.Printf("Gateway: Ledger (%s) or Auth (%s) is not reachable yet (%v); /ready will answer 503 until they are", ledgerAddr, authAddr, err)
 	} else {
-		log.Printf("Gateway: connected to Ledger at LEDGER_ADDR=%s", ledgerAddr)
+		log.Printf("Gateway: connected to Ledger at LEDGER_ADDR=%s and Auth at AUTH_ADDR=%s", ledgerAddr, authAddr)
 	}
 	cancelProbe()
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),
-		Handler:           api.NewRouter(client, api.WithReadiness(ready)),
+		Handler:           api.NewRouter(client, api.WithReadiness(ready), api.WithAuth(authClient, verifier)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
-	log.Printf("Gateway HTTP server started on :%s (Ledger via gRPC at %s)", port, ledgerAddr)
+	log.Printf("Gateway HTTP server started on :%s (Ledger via gRPC at %s, Auth at %s)", port, ledgerAddr, authAddr)
 
 	select {
 	case err := <-done:

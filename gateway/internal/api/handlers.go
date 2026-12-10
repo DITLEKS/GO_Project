@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	authv1 "github.com/DITLEKS/GO_Project/gateway/auth/v1"
 	ledgerv1 "github.com/DITLEKS/GO_Project/gateway/ledger/v1"
 )
 
@@ -26,6 +27,11 @@ const (
 // Validation, the budget rule and storage live on the other side of the wire.
 type Handler struct {
 	ledger ledgerv1.LedgerServiceClient
+	// auth is the Auth gRPC client; verifier validates JWTs locally. Both are set by WithAuth.
+	auth     authv1.AuthServiceClient
+	verifier *Verifier
+	// importTimeout is the deadline of the CSV import endpoint.
+	importTimeout time.Duration
 	// ready reports whether Ledger can serve requests (used by /ready); nil means always ready.
 	ready func(ctx context.Context) error
 }

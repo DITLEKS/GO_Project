@@ -12,7 +12,7 @@ import (
 func TestTimeoutDiscardsLateSuccess(t *testing.T) {
 	release := make(chan struct{})
 	finished := make(chan struct{})
-	h := Timeout(20*time.Millisecond)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := Timeout(20 * time.Millisecond)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
 		<-release // Deliberately ignore cancellation until the test releases us.
 		w.Header().Set("X-Late", "yes")
@@ -27,7 +27,7 @@ func TestTimeoutDiscardsLateSuccess(t *testing.T) {
 	}()
 	select {
 	case <-returned:
-	case <-time.After(2*time.Second):
+	case <-time.After(2 * time.Second):
 		close(release)
 		<-finished
 		t.Fatal("middleware waited for a handler ignoring cancellation")
@@ -46,7 +46,7 @@ func TestTimeoutPreservesSuccessfulResponse(t *testing.T) {
 			panic("missing request deadline")
 		}
 		w.Header().Set("X-Test", "ok")
-		writeJSON(w, http.StatusCreated, map[string]bool{"ok":true})
+		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
 	}))
 	rec := doRequest(h, "GET", "/api/test", "")
 	requireJSON(t, rec, http.StatusCreated)

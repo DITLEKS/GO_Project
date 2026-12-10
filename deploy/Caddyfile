@@ -1,0 +1,8 @@
+# Public HTTPS entry point (compose profile "public").
+# PUBLIC_HOST must be a DNS name that points to this server, e.g. api.example.com.
+# Caddy obtains and renews the TLS certificate automatically (ports 80 and 443 must be open).
+{$PUBLIC_HOST} {
+	encode gzip
+	# Gateway is the only service reachable from the outside.
+	reverse_proxy gateway:8080
+}

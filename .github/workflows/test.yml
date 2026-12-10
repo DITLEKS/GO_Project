@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [ledger, gateway]
+        module: [ledger, auth, gateway]
     services:
       postgres:
         image: postgres:16-alpine
@@ -57,6 +57,10 @@ jobs:
           goose -dir ../ledger/migrations postgres "$TEST_DATABASE_URL" up
           goose -dir ../ledger/migrations postgres "$TEST_DATABASE_URL" down
           goose -dir ../ledger/migrations postgres "$TEST_DATABASE_URL" up
+          # Auth has its own version table, so both sets live in one database.
+          goose -table auth_goose_db_version -dir ../auth/migrations postgres "$TEST_DATABASE_URL" up
+          goose -table auth_goose_db_version -dir ../auth/migrations postgres "$TEST_DATABASE_URL" down
+          goose -table auth_goose_db_version -dir ../auth/migrations postgres "$TEST_DATABASE_URL" up
       - name: go vet
         run: go vet ./...
       - name: Build all packages (including cmd)
@@ -64,7 +68,7 @@ jobs:
       - name: go test (race + coverage, without cmd/)
         run: |
           set -euo pipefail
-          mapfile -t packages < <(go list ./... | grep -v /cmd/)
+          mapfile -t packages < <(go list ./... | grep -Ev '/cmd/|/v1$')
           go test -count=1 -race -cover -coverprofile=cover.out "${packages[@]}"
           go tool cover -html=cover.out -o cover.html
       - name: Total coverage
