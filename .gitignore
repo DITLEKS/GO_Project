@@ -19,3 +19,6 @@ go.work
 !.env.example
 **/cover.out
 **/cover.html
+
+# Built binaries (make build)
+bin/

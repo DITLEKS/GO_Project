@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package ledger.v1;
+
+import "google/protobuf/empty.proto";
+
+// The import path part is irrelevant: protoc runs with paths=source_relative
+// and the file lands in ledger/ledger/v1 and gateway/ledger/v1 (see `make proto`).
+option go_package = "ledger/v1;ledgerv1";
+
+// Transaction mirrors the domain model: negative amount is an expense,
+// positive amount is income. date is YYYY-MM-DD.
+message Transaction {
+  int64 id = 1;
+  double amount = 2;
+  string category = 3;
+  string description = 4;
+  string date = 5;
+}
+
+// Budget is a cumulative spending limit for a category.
+message Budget {
+  string category = 1;
+  double limit = 2;
+  string period = 3;
+}
+
+message CreateTransactionRequest {
+  double amount = 1;
+  string category = 2;
+  string description = 3;
+  string date = 4;
+}
+
+message CreateBudgetRequest {
+  string category = 1;
+  double limit = 2;
+  string period = 3;
+}
+
+message ListTransactionsResponse {
+  repeated Transaction transactions = 1;
+}
+
+message ListBudgetsResponse {
+  repeated Budget budgets = 1;
+}
+
+// from and to are inclusive dates, YYYY-MM-DD.
+message ReportSummaryRequest {
+  string from = 1;
+  string to = 2;
+}
+
+// totals holds the signed total per category (field 1, as in the assignment).
+// The remaining fields keep the existing HTTP contract of /api/reports/summary.
+message ReportSummaryResponse {
+  map<string, double> totals = 1;
+  string from = 2;
+  string to = 3;
+  double income = 4;
+  double expenses = 5;
+  double balance = 6;
+}
+
+// Bulk import (POST /api/transactions/bulk). workers = 0 means the default.
+message ImportTransactionsRequest {
+  repeated CreateTransactionRequest transactions = 1;
+  int32 workers = 2;
+}
+
+message ImportError {
+  int32 index = 1;
+  string error = 2;
+}
+
+message ImportTransactionsResponse {
+  int32 accepted = 1;
+  int32 rejected = 2;
+  repeated ImportError errors = 3;
+}
+
+service LedgerService {
+  rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
+  rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
+  rpc SetBudget(CreateBudgetRequest) returns (Budget);
+  rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
+  rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
+  rpc ImportTransactions(ImportTransactionsRequest) returns (ImportTransactionsResponse);
+}

@@ -1,6 +1,6 @@
 # Ledger: PostgreSQL + Redis
 
-Хранение бюджетов/транзакций — только PostgreSQL, отчёты — Redis TTL 30 секунд. Ledger импортируется Gateway напрямую, без HTTP/RPC. `cmd/server` проверяет подключение и ждёт сигнала остановки; данные не очищаются при старте/закрытии.
+Хранение бюджетов/транзакций — только PostgreSQL, отчёты — Redis TTL 30 секунд. Ledger — отдельный процесс с gRPC-сервером `LedgerService` (`cmd/server`, порт `LEDGER_GRPC_PORT`, по умолчанию 50051); Gateway вызывает его только по gRPC. Контракт — `proto/ledger/v1/ledger.proto`, сгенерированный код — `ledger/v1`. Данные не очищаются при старте/закрытии.
 
 ## Слои
 
@@ -10,8 +10,10 @@
 | `internal/repository/pg` | Реализация контрактов на PostgreSQL, весь SQL |
 | `internal/service` | Интерфейс `Service` и бизнес-логика: валидация, правило бюджета, отчёт и его кеш |
 | `internal/app` | Фабрика: env → `sql.Open` → `Ping` → репозитории → сервис |
+| `internal/grpcserver` | gRPC-обработчики: сообщения ↔ домен, ошибки домена → коды gRPC. Логики нет |
 | `internal/cache` | Клиент Redis для кеша отчётов |
 | `ledger` (корень) | Публичный фасад: псевдонимы типов, `Service`, `NewService`. Логики нет |
+| `ledger/v1` | Код, сгенерированный из `ledger.proto` (`make proto`) |
 
 Зависимости направлены внутрь, к домену. Подробности — в `ARCHITECTURE.md` в корне репозитория.
 
@@ -47,7 +49,7 @@ goose -dir ledger/migrations postgres "$DATABASE_URL" up
 
 Без Docker: `createdb -h localhost -U postgres cashapp`, запустите Redis локально. `DATABASE_URL` приоритетна; fallback: DB_HOST=localhost, DB_PORT=5432, DB_USER=postgres, DB_PASS=postgres, DB_NAME=cashapp. REDIS_ADDR=localhost:6379, REDIS_DB=0, REDIS_PASSWORD опциональна. `.env` автоматически не загружается. Пул SQL 10/5, Ping при старте; ошибки подключения завершают процесс.
 
-Для HTTP запустите Gateway с теми же env:
+Для HTTP запустите в другом терминале Gateway (он находит Ledger по `LEDGER_ADDR`, по умолчанию `localhost:50051`):
 
 ```bash
 (cd gateway && go run .)
@@ -60,6 +62,19 @@ curl -i 'localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
 ```
 
 Повторный отчёт логирует cache hit. Запись меняет поколение кеша, TTL 30 секунд; сбой Redis после старта → чтение SQL. Используйте отдельный REDIS_DB для тестов/разных БД. Перезапуск сохраняет данные; `docker compose down -v` удаляет том.
+
+## gRPC-сервер
+
+Запуск: `make run-ledger` или `(cd ledger && go run ./cmd/server)`. Переменные: `LEDGER_GRPC_PORT` (50051), `SHUTDOWN_TIMEOUT` (10s), `DATABASE_URL`, `REDIS_*`. Сервер слушает `0.0.0.0:$LEDGER_GRPC_PORT`, логирует каждый вызов с кодом ответа и регистрирует стандартный gRPC health-сервис: статус зависит от `Ping` PostgreSQL (проверка раз в 2 секунды). `ledger healthcheck` — та же проверка для Docker.
+
+| Ошибка сервиса | Код gRPC |
+|---|---|
+| `ValidationError` | `InvalidArgument` (текст ошибки сохраняется) |
+| `ErrBudgetExceeded` | `FailedPrecondition` (`budget exceeded`) |
+| `context.DeadlineExceeded` / `context.Canceled` | `DeadlineExceeded` / `Canceled` |
+| остальное | `Internal` (детали только в логе сервера) |
+
+На SIGTERM сервер перестаёт принимать новые вызовы, дожидается текущих (`GracefulStop`, не дольше `SHUTDOWN_TIMEOUT`) и закрывает PostgreSQL и Redis.
 
 ## Тесты
 

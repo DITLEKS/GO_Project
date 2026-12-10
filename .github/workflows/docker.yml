@@ -24,24 +24,24 @@ jobs:
       - name: Validate Compose and build both images
         run: |
           docker compose config --quiet
-          docker compose build gateway
-          docker build -t cashapp-ledger:local ./ledger
+          docker compose build ledger gateway
       - name: Start dependencies
         run: docker compose up -d --wait --wait-timeout 90 db redis
       - name: Install Goose and apply migrations explicitly
         run: |
           go install -tags='no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
           "$(go env GOPATH)/bin/goose" -dir ledger/migrations postgres "$DATABASE_URL" up
-      - name: Start Gateway and check HTTP from inside and outside
+      - name: Start Ledger and Gateway and check HTTP from inside and outside
         run: |
-          docker compose up -d --wait --wait-timeout 90 gateway
+          docker compose up -d --wait --wait-timeout 90 ledger gateway
           docker compose exec -T gateway wget -qO- http://localhost:8080/ping
+          docker compose exec -T gateway wget -qO- http://localhost:8080/ready
           python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY"
-      - name: Check persistence after restarting PostgreSQL and Gateway
+      - name: Check persistence after restarting PostgreSQL, Ledger and Gateway
         run: |
-          docker compose stop gateway
+          docker compose stop gateway ledger
           docker compose restart db
-          docker compose up -d --wait --wait-timeout 90 gateway
+          docker compose up -d --wait --wait-timeout 90 ledger gateway
           python3 scripts/docker-smoke.py --category "$SMOKE_CATEGORY" --verify-only
       - name: Logs
         if: always()

@@ -1,46 +1,40 @@
-# Gateway: HTTP поверх сервиса Ledger
+# Gateway: HTTP поверх Ledger по gRPC
 
-Gateway импортирует Ledger через локальный replace и зависит от `ledger.Service` и фабрики `ledger.NewService`. Отдельного сетевого Ledger в теме 11 нет.
+Gateway — отдельный Go-модуль без доступа к базе данных. Все HTTP-эндпоинты формируют gRPC-запросы из своих DTO и вызывают Ledger через сгенерированный клиент `gateway/ledger/v1` (`LedgerServiceClient`). Модуль `ledger` не импортируется.
 
-## Запуск
+Запуск стенда, переменные окружения, Makefile и проверки — в [корневом README](../README.md). Развёртывание на виртуальной машине — в [README_DEPLOY.md](README_DEPLOY.md).
 
-Полная инструкция Docker build/run, Compose, Goose и проверки API — в [корневом README](../README.md).
+## Конфигурация
 
-Из корня, после установки Goose:
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `LEDGER_ADDR` | `localhost:50051` | адрес gRPC-сервера Ledger (в Compose `ledger:50051`) |
+| `GATEWAY_PORT` | `8080` | порт HTTP |
+| `GATEWAY_REQUEST_TIMEOUT` | `2s` | таймаут `/api/*`; контекст middleware передаётся в gRPC-вызов как дедлайн |
+| `SHUTDOWN_TIMEOUT` | `10s` | время на завершение запросов после SIGTERM |
 
-```bash
-docker compose up -d --wait db redis
-export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-goose -dir ledger/migrations postgres "$DATABASE_URL" up
-docker compose build gateway
-docker compose up -d --wait gateway
-python3 scripts/docker-smoke.py
-```
-
-Не запускайте весь стенд до применения миграций на пустой БД. Из контейнера PostgreSQL доступен как `db:5432`, Redis — `redis:6379`; localhost используется только при запуске Go на хосте. `.env` Go автоматически не загружает.
-
-## Сборка
-
-```bash
-docker build --build-context ledger_src=./ledger -f gateway/Dockerfile -t cashapp-gateway:local ./gateway
-```
-
-Основной build-контекст — `./gateway`, дополнительный — `./ledger`. Сборка двухэтапная, CGO отключён, runner запускает непривилегированного пользователя. Порт HTTP — 8080.
+Клиент создаётся при старте и подключается лениво: Gateway может стартовать раньше Ledger. В логе видно либо `connected to Ledger at LEDGER_ADDR=...`, либо предупреждение, что Ledger пока недоступен.
 
 ## HTTP
 
-| Метод | Путь |
-|---|---|
-| GET | /ping |
-| POST, GET | /api/budgets |
-| POST, GET | /api/transactions |
-| POST | /api/transactions/bulk?workers=4 |
-| GET | /api/reports/summary?from=2026-12-01&to=2026-12-31 |
+| Метод | Путь | gRPC-метод |
+|---|---|---|
+| GET | /ping | — (процесс жив) |
+| GET | /ready | gRPC health-check Ledger |
+| POST, GET | /api/budgets | SetBudget, ListBudgets |
+| POST, GET | /api/transactions | AddTransaction, ListTransactions |
+| POST | /api/transactions/bulk?workers=4 | ImportTransactions |
+| GET | /api/reports/summary?from=2026-12-01&to=2026-12-31 | GetReportSummary |
 
-`/ping`: 200 и `{"message":"pong"}`. Все ответы JSON. Валидация → 400, бюджет → 409, таймаут → 504, ошибка SQL → 500. Расходы отрицательные, доходы положительные. Bulk не атомарен и может вернуть 200 с частично отклонёнными элементами. Подробнее: [пакетный импорт](../docs/bulk-import.md).
+HTTP-контракт не менялся. Коды: `InvalidArgument` → 400, `FailedPrecondition`/`Aborted` → 409 (`budget exceeded`), `DeadlineExceeded`/`Canceled` → 504, остальное → 500. Отчёт: `totals` приходит как map, Gateway сортирует категории по имени. Bulk не атомарен и может вернуть 200 с частично отклонёнными элементами ([пакетный импорт](../docs/bulk-import.md)).
 
-Сервис создаётся через `ledger.NewService(ctx)`; миграции фабрика не выполняет. Обработчики переводят ошибки сервиса в HTTP и не знают деталей SQL. Таймаут API по умолчанию 2s, переменная `GATEWAY_REQUEST_TIMEOUT`; /ping этим таймаутом не ограничен. После перезапуска данные сохраняются в PostgreSQL.
+`/ready` отвечает 200 `{"status":"ready"}`, если Ledger здоров, иначе 503; после SIGTERM сразу 503.
 
-## Тесты
+## Сборка и тесты
 
-Укажите отдельную TEST_DATABASE_URL и REDIS_DB=15, примените миграции, затем из gateway запустите `go vet ./...` и `go test -count=1 -race -cover ./...`. Тесты работают через `ledger.NewService`; тестовая БД очищается через `ledger.Resetter`. Без TEST_DATABASE_URL интеграционные сценарии пропускаются; в CI они включены.
+```bash
+docker build -t cashapp-gateway:local ./gateway   # из корня репозитория, контекст — только ./gateway
+cd gateway && go vet ./... && go test -count=1 -race ./...
+```
+
+Тесты не требуют БД и сети: `internal/api/fake_ledger_test.go` — фейковый `LedgerServiceClient` с теми же статус-кодами, что у настоящего сервера.

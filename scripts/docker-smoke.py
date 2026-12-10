@@ -38,6 +38,7 @@ def main():
         return json.loads(raw)
 
     require(request("GET", "/ping").get("message") == "pong", "ping is not pong")
+    require(request("GET", "/ready").get("status") == "ready", "gateway is not ready (Ledger unreachable?)")
     if not args.verify_only:
         request("POST", "/api/budgets", {"category": category, "limit": 100}, 201)
         request("POST", "/api/transactions", {

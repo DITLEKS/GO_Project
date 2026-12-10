@@ -2,12 +2,14 @@ package api
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 
-	"github.com/DITLEKS/GO_Project/ledger"
+	ledgerv1 "github.com/DITLEKS/GO_Project/gateway/ledger/v1"
 )
+
+// maxImportWorkers mirrors the upper bound of the Ledger worker pool.
+const maxImportWorkers = 8
 
 // maxBulkItems limits the number of transactions in one bulk request.
 const maxBulkItems = 1000
@@ -19,8 +21,8 @@ func parseWorkers(raw string) (int, error) {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > ledger.MaxImportWorkers {
-		return 0, fmt.Errorf("workers must be an integer from 1 to %d", ledger.MaxImportWorkers)
+	if err != nil || n < 1 || n > maxImportWorkers {
+		return 0, fmt.Errorf("workers must be an integer from 1 to %d", maxImportWorkers)
 	}
 	return n, nil
 }
@@ -52,19 +54,17 @@ func (h *Handler) TransactionsBulk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("too many transactions: %d, maximum is %d", len(items), maxBulkItems))
 		return
 	}
-	txs := make([]ledger.Transaction, 0, len(items))
-	for _, item := range items {
-		txs = append(txs, item.ToDomain())
+	req := &ledgerv1.ImportTransactionsRequest{
+		Transactions: make([]*ledgerv1.CreateTransactionRequest, 0, len(items)),
+		Workers:      int32(workers),
 	}
-	result, err := h.svc.ImportTransactions(r.Context(), txs, workers)
+	for _, item := range items {
+		req.Transactions = append(req.Transactions, item.ToProto())
+	}
+	result, err := h.ledger.ImportTransactions(r.Context(), req)
 	if err != nil {
-		// The partial summary is logged; the client gets the agreed timeout answer.
-		log.Printf("ImportTransactions: частичный результат: accepted=%d rejected=%d из %d", result.Accepted, result.Rejected, len(txs))
 		writeServiceError(w, r, "ImportTransactions", err)
 		return
 	}
-	if result.Errors == nil {
-		result.Errors = []ledger.ImportError{}
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, NewImportResult(result))
 }

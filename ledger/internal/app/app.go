@@ -59,9 +59,24 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 
 // Build is New that returns the concrete type; Ledger's own tests need its extra methods.
 func Build(ctx context.Context) (*service.Ledger, func() error, error) {
+	svc, _, closeFn, err := build(ctx)
+	return svc, closeFn, err
+}
+
+// NewWithReadiness is New plus a readiness probe: ping reports whether the
+// database is reachable right now. The gRPC server uses it for the health service.
+func NewWithReadiness(ctx context.Context) (svc service.Service, ping func(context.Context) error, closeFn func() error, err error) {
+	l, ping, closeFn, err := build(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return l, ping, closeFn, nil
+}
+
+func build(ctx context.Context) (*service.Ledger, func(context.Context) error, func() error, error) {
 	db, err := sql.Open("pgx", DatabaseDSN())
 	if err != nil {
-		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
+		return nil, nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
 	}
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
@@ -71,17 +86,17 @@ func Build(ctx context.Context) (*service.Ledger, func() error, error) {
 	defer cancel()
 	if err := db.PingContext(startCtx); err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("connect PostgreSQL (check DATABASE_URL/DB_*): %w", err)
+		return nil, nil, nil, fmt.Errorf("connect PostgreSQL (check DATABASE_URL/DB_*): %w", err)
 	}
 	// Read-only schema check, not a migration.
 	if _, err := db.ExecContext(startCtx, "SELECT category, limit_amount, period FROM budgets LIMIT 0; SELECT id, amount, date FROM expenses LIMIT 0"); err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("check PostgreSQL schema; run goose up: %w", err)
+		return nil, nil, nil, fmt.Errorf("check PostgreSQL schema; run goose up: %w", err)
 	}
 	reportCache, err := cache.Open(startCtx)
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	log.Print("Ledger: connected to PostgreSQL (pool open=10 idle=5)")
 	log.Print("Ledger: connected to Redis (report TTL=30s)")
@@ -92,5 +107,5 @@ func Build(ctx context.Context) (*service.Ledger, func() error, error) {
 	closeFn := func() error {
 		return errors.Join(reportCache.Close(), db.Close())
 	}
-	return svc, closeFn, nil
+	return svc, db.PingContext, closeFn, nil
 }

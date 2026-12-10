@@ -1,12 +1,14 @@
+# db + redis + ledger (gRPC) + gateway (HTTP). All settings come from .env
+# (see .env.example); every variable has a default, so the stack also starts without .env.
 services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: cashapp
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-cashapp}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -26,27 +28,57 @@ services:
       timeout: 3s
       retries: 20
 
-  gateway:
-    image: cashapp-gateway:local
+  ledger:
+    image: cashapp-ledger:local
     build:
-      context: ./gateway
+      context: ./ledger
       dockerfile: Dockerfile
-      additional_contexts:
-        ledger_src: ./ledger
-    ports:
-      - "127.0.0.1:8080:8080"
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/cashapp?sslmode=disable
+      # Inside the Compose network the database is "db" and the cache is "redis".
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
       REDIS_ADDR: redis:6379
-      REDIS_DB: "0"
-      GATEWAY_REQUEST_TIMEOUT: 2s
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      LEDGER_GRPC_PORT: ${LEDGER_GRPC_PORT:-50051}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    # The gRPC port is not published: Gateway reaches Ledger inside the Compose network.
+    expose:
+      - "${LEDGER_GRPC_PORT:-50051}"
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Ledger exits if the schema is missing (migrations not applied yet); retry until goose up is done.
+    restart: on-failure
+    stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ping"]
+      test: ["CMD", "/app/ledger", "healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  gateway:
+    image: cashapp-gateway:local
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    environment:
+      LEDGER_ADDR: ${LEDGER_ADDR:-ledger:50051}
+      GATEWAY_REQUEST_TIMEOUT: ${GATEWAY_REQUEST_TIMEOUT:-2s}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    depends_on:
+      db:
+        condition: service_healthy
+      ledger:
+        condition: service_healthy
+    restart: on-failure
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ready"]
       interval: 5s
       timeout: 3s
       retries: 12

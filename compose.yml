@@ -1,3 +1,0 @@
-# Compatibility entry point: keep one source of truth.
-include:
-  - docker-compose.yml

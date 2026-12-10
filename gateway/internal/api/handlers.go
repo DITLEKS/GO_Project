@@ -9,7 +9,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/DITLEKS/GO_Project/ledger"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	ledgerv1 "github.com/DITLEKS/GO_Project/gateway/ledger/v1"
 )
 
 const (
@@ -18,13 +22,15 @@ const (
 	reportRangeMessage = "from/to must be YYYY-MM-DD and from <= to"
 )
 
-// Handler depends only on the ledger.Service interface.
-// Validation, the budget rule and storage live behind it.
+// Handler depends only on the generated gRPC client of Ledger.
+// Validation, the budget rule and storage live on the other side of the wire.
 type Handler struct {
-	svc ledger.Service
+	ledger ledgerv1.LedgerServiceClient
+	// ready reports whether Ledger can serve requests (used by /ready); nil means always ready.
+	ready func(ctx context.Context) error
 }
 
-func NewHandler(svc ledger.Service) *Handler { return &Handler{svc: svc} }
+func NewHandler(client ledgerv1.LedgerServiceClient) *Handler { return &Handler{ledger: client} }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", contentTypeJSON)
@@ -68,24 +74,28 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return nil
 }
 
-// isCancelled reports whether the operation failed because the request context
-// was cancelled or its timeout expired.
-func isCancelled(r *http.Request, err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || r.Context().Err() != nil
+// isCancelled reports whether the call failed because the request context
+// was cancelled or its timeout expired (locally or on the gRPC side).
+func isCancelled(r *http.Request, code codes.Code, err error) bool {
+	return code == codes.DeadlineExceeded || code == codes.Canceled ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || r.Context().Err() != nil
 }
 
-// writeServiceError maps service errors to the HTTP contract:
-// validation → 400 with the validation message, budget → 409,
-// cancellation or timeout → 504, the rest → 500.
+// writeServiceError maps gRPC errors of Ledger to the HTTP contract:
+//
+//	InvalidArgument              -> 400 with the validation message
+//	FailedPrecondition / Aborted -> 409 "budget exceeded"
+//	DeadlineExceeded / Canceled  -> 504
+//	everything else              -> 500
 func writeServiceError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	var invalid *ledger.ValidationError
+	st, _ := status.FromError(err)
 	switch {
-	case errors.As(err, &invalid):
-		writeError(w, http.StatusBadRequest, invalid.Error())
-	case errors.Is(err, ledger.ErrBudgetExceeded):
+	case st.Code() == codes.InvalidArgument:
+		writeError(w, http.StatusBadRequest, st.Message())
+	case st.Code() == codes.FailedPrecondition || st.Code() == codes.Aborted:
 		writeError(w, http.StatusConflict, "budget exceeded")
-	case isCancelled(r, err):
-		log.Printf("%s прерван по контексту запроса: %v", op, err)
+	case isCancelled(r, st.Code(), err):
+		log.Printf("%s прерван по таймауту/отмене: %v", op, err)
 		writeError(w, http.StatusGatewayTimeout, timeoutMessage)
 	default:
 		log.Printf("неожиданная ошибка %s: %v", op, err)
@@ -121,7 +131,7 @@ func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "некорректный JSON: "+err.Error())
 		return
 	}
-	created, err := h.svc.AddTransaction(r.Context(), req.ToDomain())
+	created, err := h.ledger.AddTransaction(r.Context(), req.ToProto())
 	if err != nil {
 		writeServiceError(w, r, "AddTransaction", err)
 		return
@@ -130,12 +140,12 @@ func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request) {
-	list, err := h.svc.ListTransactions(r.Context())
+	resp, err := h.ledger.ListTransactions(r.Context(), &emptypb.Empty{})
 	if err != nil {
 		writeServiceError(w, r, "ListTransactions", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, NewTransactionResponses(list))
+	writeJSON(w, http.StatusOK, NewTransactionResponses(resp.GetTransactions()))
 }
 
 func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +154,7 @@ func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "некорректный JSON: "+err.Error())
 		return
 	}
-	saved, err := h.svc.SetBudget(r.Context(), req.ToDomain())
+	saved, err := h.ledger.SetBudget(r.Context(), req.ToProto())
 	if err != nil {
 		writeServiceError(w, r, "SetBudget", err)
 		return
@@ -153,12 +163,12 @@ func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request) {
-	list, err := h.svc.ListBudgets(r.Context())
+	resp, err := h.ledger.ListBudgets(r.Context(), &emptypb.Empty{})
 	if err != nil {
 		writeServiceError(w, r, "ListBudgets", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, NewBudgetResponses(list))
+	writeJSON(w, http.StatusOK, NewBudgetResponses(resp.GetBudgets()))
 }
 
 // ReportSummary: GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD.
@@ -168,21 +178,43 @@ func (h *Handler) ReportSummary(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	from, errFrom := time.Parse("2006-01-02", r.URL.Query().Get("from"))
-	to, errTo := time.Parse("2006-01-02", r.URL.Query().Get("to"))
+	fromRaw, toRaw := r.URL.Query().Get("from"), r.URL.Query().Get("to")
+	_, errFrom := time.Parse("2006-01-02", fromRaw)
+	_, errTo := time.Parse("2006-01-02", toRaw)
 	if errFrom != nil || errTo != nil {
 		writeError(w, http.StatusBadRequest, reportRangeMessage)
 		return
 	}
-	report, err := h.svc.ReportSummary(r.Context(), from, to)
+	report, err := h.ledger.GetReportSummary(r.Context(), &ledgerv1.ReportSummaryRequest{From: fromRaw, To: toRaw})
 	if err != nil {
-		var invalid *ledger.ValidationError
-		if errors.As(err, &invalid) {
+		if status.Code(err) == codes.InvalidArgument {
 			writeError(w, http.StatusBadRequest, reportRangeMessage)
 			return
 		}
-		writeServiceError(w, r, "ReportSummary", err)
+		writeServiceError(w, r, "GetReportSummary", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, report)
+	writeJSON(w, http.StatusOK, NewReportSummaryResponse(report))
+}
+
+// readyTimeout limits one readiness probe.
+const readyTimeout = time.Second
+
+// Ready: GET /ready. 200 when Ledger answers its gRPC health check, 503 otherwise
+// (also while Gateway is shutting down). /ping only says the process is alive.
+func (h *Handler) Ready(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if h.ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+		defer cancel()
+		if err := h.ready(ctx); err != nil {
+			log.Printf("ready: not ready: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "not ready")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
