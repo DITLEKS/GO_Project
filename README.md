@@ -8,7 +8,7 @@ Gateway = HTTP на :8080; Ledger — библиотека с доменом, с
 
 Подробности: [архитектура](ARCHITECTURE.md), [Gateway](gateway/README.md), [Ledger](ledger/README.md), [пакетный импорт](docs/bulk-import.md).
 
-## Тема 11: Docker
+## Docker
 
 Нужны Docker с BuildKit/Buildx, Docker Compose 2.20+, Go 1.24 для Goose; Python 3 для smoke-проверки. Команды ниже выполняются из корня в Bash/Git Bash/WSL. Порты 5432, 6379, 8080 должны быть свободны. Учётные данные postgres/postgres — только для локального стенда.
 
