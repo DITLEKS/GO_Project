@@ -1,10 +1,10 @@
 # GO_Project
 
-Учебный проект по дисциплине «Язык Go», темы 1–11.
+Учебный проект по дисциплине «Язык Go»
 
 ## Устройство
 
-Gateway — HTTP на :8080; Ledger — библиотека с доменом, сервисом, PostgreSQL и Redis. Gateway импортирует Ledger через локальный replace ../ledger. В Compose запускаются db, redis, gateway; отдельного контейнера Ledger нет. Команда ledger/cmd/server только проверяет инфраструктуру, HTTP/RPC у неё пока нет.
+Gateway = HTTP на :8080; Ledger — библиотека с доменом, сервисом, PostgreSQL и Redis. Gateway импортирует Ledger через локальный replace ../ledger. В Compose запускаются db, redis, gateway; отдельного контейнера Ledger нет. Команда ledger/cmd/server только проверяет инфраструктуру, HTTP/RPC у неё пока нет.
 
 Подробности: [архитектура](ARCHITECTURE.md), [Gateway](gateway/README.md), [Ledger](ledger/README.md), [пакетный импорт](docs/bulk-import.md).
 
@@ -115,9 +115,6 @@ docker compose stop gateway
 
 Go не читает .env автоматически. DATABASE_URL приоритетнее DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME; кеш настраивают REDIS_ADDR, REDIS_DB, REDIS_PASSWORD. Таймаут API GATEWAY_REQUEST_TIMEOUT по умолчанию 2s; некорректное значение заменяется значением по умолчанию. Контекст передаётся в сервис и SQL. Отчёт кешируется 30 секунд и инвалидируется после записи; после старта сбой кеша не отменяет SQL-расчёт.
 
-Расходы отрицательные, доходы положительные. Бюджет накопительный. Валидация → 400, превышение → 409, таймаут → 504, ошибка SQL → 500. Bulk: до 1000 элементов / 1 МБ, workers 1–8 (по умолчанию 4), возможен частичный успех с кодом 200. Подробности — в docs/bulk-import.md.
-
-Сохранились корневой go run . arg1 arg2, фасад Ledger, Validatable/CheckValid, DTO/middleware, отчёт с контекстом, пул воркеров импорта. Демо `(cd ledger && go run ./cmd/demo)` пишет в БД — только для учебной базы.
 
 ## Тесты и CI
 
