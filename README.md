@@ -2,7 +2,7 @@
 
 Учебный проект по дисциплине «Язык Go»
 
-## Устройство
+## Внутреннее устройство
 
 Gateway = HTTP на :8080; Ledger — библиотека с доменом, сервисом, PostgreSQL и Redis. Gateway импортирует Ledger через локальный replace ../ledger. В Compose запускаются db, redis, gateway; отдельного контейнера Ledger нет. Команда ledger/cmd/server только проверяет инфраструктуру, HTTP/RPC у неё пока нет.
 
