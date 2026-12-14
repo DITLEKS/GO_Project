@@ -14,7 +14,7 @@ Gateway = HTTP на :8080; Ledger — библиотека с доменом, с
 
 Основной файл — docker-compose.yml; compose.yml включает его, чтобы обычный docker compose использовал ту же конфигурацию. При переходе со старого стенда сначала выполните `docker compose down --remove-orphans` без -v. PostgreSQL теперь называется db; версия 16 и том postgres-data сохранены.
 
-### 1. Зависимости и здоровье
+### 1. Зависимости
 
 ```bash
 docker compose config --quiet
